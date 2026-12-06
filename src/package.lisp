@@ -47,6 +47,7 @@
            #:backend-make-event-parser
            #:parse-next-event
            #:parse-next-element
+           #:close-event-parser
            #:make-event-parser
            #:with-event-parser
            #:map-events))

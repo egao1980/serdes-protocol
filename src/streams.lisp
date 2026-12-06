@@ -184,6 +184,11 @@
 (defgeneric parse-next-element (parser &key)
   (:documentation "Optional: consume next complete sub-value as one Lisp object."))
 
+(defgeneric close-event-parser (parser)
+  (:documentation "Release what PARSER opened itself (e.g. the file for a
+pathname SOURCE). A caller-supplied stream stays open. Idempotent; returns NIL.
+Backends that own resources add a method and CALL-NEXT-METHOD."))
+
 (defmethod backend-make-event-parser ((backend serdes-backend) source
                                       &key max-depth max-string-length)
   (declare (ignore source max-depth max-string-length))
@@ -197,21 +202,32 @@
 (defmethod parse-next-element ((parser serdes-event-parser) &key)
   (error 'serdes-error :message "parse-next-element not implemented"))
 
+(defmethod close-event-parser ((parser serdes-event-parser))
+  nil)
+
 (defun make-event-parser (source &key (format *serdes-format*)
                                    max-depth max-string-length)
   (backend-make-event-parser (%backend-for format) source
                              :max-depth max-depth
                              :max-string-length max-string-length))
 
+;; LET*: the parser initform reads the format binding (#16).
 (defmacro with-event-parser ((var source &key (format '*serdes-format*)) &body body)
-  (let ((fmt (gensym "FMT")))
-    `(let ((,fmt ,format)
-           (,var (make-event-parser ,source :format ,fmt)))
-       ,@body)))
+  "Bind VAR to an event parser over SOURCE for BODY, then CLOSE-EVENT-PARSER it."
+  (let ((fmt (gensym "FMT"))
+        (declarations (loop while (and (consp (first body))
+                                       (eq 'declare (first (first body))))
+                            collect (pop body))))
+    `(let* ((,fmt ,format)
+            (,var (make-event-parser ,source :format ,fmt)))
+       ,@declarations
+       (unwind-protect (progn ,@body)
+         (close-event-parser ,var)))))
 
 (defun map-events (function source &key (format *serdes-format*))
-  "Call FUNCTION with (event value) for each pull-parse event until EOF."
-  (let ((parser (make-event-parser source :format format)))
+  "Call FUNCTION with (event value) for each pull-parse event until EOF.
+The parser is closed on return and on a non-local exit (#17)."
+  (with-event-parser (parser source :format format)
     (loop
       (multiple-value-bind (event value) (parse-next-event parser)
         (unless event (return))
