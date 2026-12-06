@@ -4,7 +4,7 @@ CLOS **serialize / deserialize** protocol for [cl-stack](https://github.com/egao
 
 | System | Role | OCI |
 |--------|------|-----|
-| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.3.0** |
+| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.4.0** |
 | `sexp-protocol` | `:sexp` implementor (`prin1` / `read`, `*read-eval*` nil) | **0.3.0** |
 
 JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) **0.2.0** (hard-depends this package).
@@ -17,7 +17,8 @@ JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) *
 
 (stack-serdes:encode ht :format :json)
 (stack-serdes:map-jsonl #'print source :format :json)
-(stack-serdes:make-event-parser "[1,2]" :format :json)
+(stack-serdes:with-event-parser (p #p"big.json" :format :json)
+  (stack-serdes:parse-next-event p))               ; file closed on exit
 (stack-serdes:format-media-type :json)              ; "application/json"
 (stack-serdes:find-format-for-media-type "application/cbor")
 ```
@@ -26,6 +27,8 @@ Implementors call `register-format` (optionally `:media-type` / `:binary`). Bina
 
 **Errors** (0.3.0): `encode` / `decode` let a `serdes-error` through as signalled and turn any other backend `error` into `serdes-encode-error` / `serdes-decode-error`, signalled where the backend signalled it. The original is `serdes-error-cause`, and the backend's restarts stay active and associated, so a `handler-bind` around `decode` can invoke them: `(invoke-restart 'skip)`, `(use-value v e)`. The rules are in the header of `src/protocol.lisp`.
 
+
+**Event parsers** (0.4.0): `close-event-parser` releases what the parser opened (the file for a pathname source); a caller's stream stays open. `with-event-parser` and `map-events` close on exit and unwind. A parser from `make-event-parser` is the caller's to close. Backends that own resources add a `close-event-parser` method.
 
 Object streams without formats → [`io-protocol`](https://github.com/egao1980/io-protocol).
 
