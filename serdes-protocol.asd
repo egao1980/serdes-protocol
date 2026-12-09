@@ -1,7 +1,7 @@
 (defsystem "serdes-protocol"
   :version "0.4.0"
   :description "CLOS serialization protocol for cl-stack — whole-value + Gray/JSONL/events"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("babel" "trivial-gray-streams")
   :properties (:cl-repo (:ci (:with ("sexp-protocol"))))

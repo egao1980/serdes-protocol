@@ -1,7 +1,7 @@
 (defsystem "sexp-protocol"
   :version "0.3.0"
   :description "S-expression backend for serdes-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "serdes-protocol" "0.3.0"))
   :serial t
