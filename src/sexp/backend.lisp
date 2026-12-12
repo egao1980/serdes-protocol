@@ -2,7 +2,23 @@
 
 (defclass sexp-backend (serdes-backend) ())
 
-(defun make-sexp-backend ()
+;;; Safe read (0.4.0, serdes-protocol#10): contract stubs. The API is in
+;;; cl-stack docs/capabilities/serdes.md, "SEXP safe read".
+
+(define-condition sexp-unsafe-syntax (serdes-decode-error)
+  ((reason :initarg :reason :reader sexp-unsafe-syntax-reason :initform nil))
+  (:report (lambda (c s)
+             (format s "Unsafe S-expression syntax ~S~@[: ~a~]"
+                     (sexp-unsafe-syntax-reason c)
+                     (serdes-error-message c)))))
+
+(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
+  "Read one datum from SOURCE without interning or evaluating. Stub."
+  (declare (ignore source symbols unknown-symbol max-depth))
+  (error "safe-read-sexp: not implemented"))
+
+(defun make-sexp-backend (&key safe symbols unknown-symbol max-depth)
+  (declare (ignore safe symbols unknown-symbol max-depth))
   (make-instance 'sexp-backend))
 
 (defun %key-string (key)
@@ -116,9 +132,10 @@
       (error 'serdes-decode-error
              :message (format nil "sexp decode failed: ~A" e)))))
 
-(defun use-sexp-backend ()
+(defun use-sexp-backend (&rest options &key safe symbols unknown-symbol max-depth)
   "Register and select the S-expression backend. Returns the backend."
-  (let ((backend (make-sexp-backend)))
+  (declare (ignore safe symbols unknown-symbol max-depth))
+  (let ((backend (apply #'make-sexp-backend options)))
     (register-format :sexp backend)
     (setf *serdes-format* :sexp
           *serdes-backend* backend)))
