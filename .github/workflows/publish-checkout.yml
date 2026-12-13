@@ -3,6 +3,16 @@ name: Publish checkout
 on:
   workflow_dispatch:
     inputs:
+      ref:
+        description: "Git ref to publish (empty = the dispatched branch). A branch, tag or full commit SHA (actions/checkout does not take short SHAs)."
+        required: false
+        default: ""
+        type: string
+      systems:
+        description: 'JSON array of systems to publish, e.g. ["sexp-protocol"] (empty = all; a version already on the registry is skipped)'
+        required: false
+        default: ""
+        type: string
       version:
         description: "OCI tag (empty → each .asd :version)"
         required: false
@@ -13,20 +23,26 @@ on:
         required: false
         default: "latest"
         type: string
+      force:
+        description: "Push even when the registry already has the version"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   publish:
     strategy:
       fail-fast: false
       matrix:
-        system:
-          - serdes-protocol
-          - sexp-protocol
+        # inputs.systems (a JSON array) picks some; empty = all.
+        system: ${{ fromJSON(inputs.systems || '["serdes-protocol","sexp-protocol"]') }}
     uses: egao1980/cl-repository/.github/workflows/publish-source.yml@main
     with:
       system: ${{ matrix.system }}
+      ref: ${{ inputs.ref }}
       version: ${{ inputs.version }}
       packager-version: ${{ inputs.packager_version }}
+      force: ${{ inputs.force }}
     permissions:
       contents: read
       packages: write
