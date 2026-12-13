@@ -1,9 +1,16 @@
 (in-package #:sexp-protocol)
 
-(defclass sexp-backend (serdes-backend) ())
+(defclass sexp-backend (serdes-backend)
+  ((safe :initarg :safe :initform nil :reader %backend-safe)
+   (symbols :initarg :symbols :initform nil :reader %backend-symbols)
+   (unknown-symbol :initarg :unknown-symbol :initform :string
+                   :reader %backend-unknown-symbol)
+   (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth))
+  (:documentation "The :sexp backend. SAFE decodes through SAFE-READ-SEXP with
+SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
 
-;;; Safe read (0.4.0, serdes-protocol#10): contract stubs. The API is in
-;;; cl-stack docs/capabilities/serdes.md, "SEXP safe read".
+;;; Safe read (0.4.0, serdes-protocol#10): the condition. The reader is in
+;;; safe-read.lisp; API: cl-stack docs/capabilities/serdes.md, "SEXP safe read".
 
 (define-condition sexp-unsafe-syntax (serdes-decode-error)
   ((reason :initarg :reason :reader sexp-unsafe-syntax-reason :initform nil))
@@ -12,14 +19,14 @@
                      (sexp-unsafe-syntax-reason c)
                      (serdes-error-message c)))))
 
-(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
-  "Read one datum from SOURCE without interning or evaluating. Stub."
-  (declare (ignore source symbols unknown-symbol max-depth))
-  (error "safe-read-sexp: not implemented"))
-
 (defun make-sexp-backend (&key safe symbols unknown-symbol max-depth)
-  (declare (ignore safe symbols unknown-symbol max-depth))
-  (make-instance 'sexp-backend))
+  "A :sexp backend. SAFE: decode with SAFE-READ-SEXP (allowlist SYMBOLS plus
+:OBJECT :NULL :TRUE :FALSE). NIL keys take the defaults."
+  (make-instance 'sexp-backend
+                 :safe safe
+                 :symbols symbols
+                 :unknown-symbol (or unknown-symbol :string)
+                 :max-depth (or max-depth 1000)))
 
 (defun %key-string (key)
   (etypecase key
@@ -123,14 +130,29 @@
       (error 'serdes-encode-error
              :message (format nil "sexp encode failed: ~A" e)))))
 
-(defmethod backend-decode ((backend sexp-backend) source &key)
-  (declare (ignore backend))
+(defmethod backend-decode ((backend sexp-backend) source
+                           &key (safe nil safe-p) (symbols nil symbols-p)
+                             unknown-symbol max-depth)
+  "Keys given here override the backend's."
   (handler-case
-      (%from-sexpr (%read-sexpr source))
-    (serdes-error (e) (error e))
-    (error (e)
+      (%from-sexpr
+       (if (if safe-p safe (%backend-safe backend))
+           (safe-read-sexp source
+                           :symbols (append (if symbols-p
+                                                symbols
+                                                (%backend-symbols backend))
+                                            '(:object :null :true :false))
+                           :unknown-symbol (or unknown-symbol
+                                               (%backend-unknown-symbol backend))
+                           :max-depth (or max-depth
+                                          (%backend-max-depth backend)))
+           (%read-sexpr source)))
+    ;; SERDES-ERRORs are not caught, so a USE-VALUE of SEXP-UNSAFE-SYNTAX
+    ;; stays reachable through DECODE.
+    ((and error (not serdes-error)) (e)
       (error 'serdes-decode-error
-             :message (format nil "sexp decode failed: ~A" e)))))
+             :message (format nil "sexp decode failed: ~A" e)
+             :cause e))))
 
 (defun use-sexp-backend (&rest options &key safe symbols unknown-symbol max-depth)
   "Register and select the S-expression backend. Returns the backend."

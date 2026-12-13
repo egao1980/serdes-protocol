@@ -1,10 +1,12 @@
 (defsystem "sexp-protocol"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "S-expression backend for serdes-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "serdes-protocol" "0.3.0"))
+  :depends-on ((:version "serdes-protocol" "0.3.0")
+               (:version "eclector" "0.12.0"))
   :serial t
   :pathname "src/sexp"
   :components ((:file "package")
-               (:file "backend")))
+               (:file "backend")
+               (:file "safe-read")))
