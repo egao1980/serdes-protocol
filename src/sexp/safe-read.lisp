@@ -1,0 +1,244 @@
+;;;; Safe read for untrusted text (0.4.0, serdes-protocol#10).
+;;;;
+;;;; Eclector reads with a private readtable and a client:
+;;;; - `#` is default-deny: its sub-table holds only the plain-data
+;;;;   sub-chars; every other sub-char reaches Eclector's
+;;;;   UNKNOWN-MACRO-SUB-CHARACTER, which one gate turns into
+;;;;   SEXP-UNSAFE-SYNTAX before anything after the sub-char is read.
+;;;; - INTERPRET-SYMBOL on the client compares names with the allowlist;
+;;;;   it never interns and never looks a package up.
+;;;; - `(`, `#(` and `'` count depth and refuse on open.
+;;;; - Backquote and comma are refused (:dispatch-macro).
+;;;; Exported Eclector API only.
+
+(in-package #:sexp-protocol)
+
+(defclass safe-client ()
+  ((symbols :initarg :symbols :reader safe-client-symbols)
+   (unknown-symbol :initarg :unknown-symbol :reader safe-client-unknown-symbol))
+  (:documentation "Eclector client of SAFE-READ-SEXP: no interning, no evaluation."))
+
+(defvar *safe-depth* 0
+  "Open lists, vectors and quotes around the reader, during SAFE-READ-SEXP.")
+
+(defvar *safe-max-depth* 1000
+  "MAX-DEPTH of the running SAFE-READ-SEXP.")
+
+;;; Refusal
+
+(defun %refuse (reason &key (restartable t))
+  "Signal SEXP-UNSAFE-SYNTAX REASON. With RESTARTABLE, a USE-VALUE restart
+(associated with the condition) returns its value."
+  (let ((message (format nil "refused ~(~a~)" reason)))
+    (if restartable
+        (restart-case (error 'sexp-unsafe-syntax :reason reason :message message)
+          (use-value (value)
+            :report "Use a value in place of the refused datum."
+            :interactive (lambda ()
+                           (format *query-io* "Value (read with CL:READ): ")
+                           (force-output *query-io*)
+                           (list (read *query-io*)))
+            value))
+        (error 'sexp-unsafe-syntax :reason reason :message message))))
+
+(defun %suppressed-p ()
+  (eclector.reader:state-value eclector.reader:*client* 'cl:*read-suppress*))
+
+(defun %skip (stream count)
+  "Read COUNT objects from STREAM with read suppression: tokens are not
+interpreted, refused constructs inside are skipped without a signal."
+  (when (plusp count)
+    (eclector.reader:call-with-state-value
+     eclector.reader:*client*
+     (lambda ()
+       (dotimes (i count)
+         (eclector.reader:read stream t nil t)))
+     'cl:*read-suppress* t)))
+
+(defun %refuse-construct (stream reason count)
+  "Refuse a construct that still owns COUNT objects on STREAM. Signals before
+reading them; after USE-VALUE skips them. Under suppression only skips.
+Always one value: zero values would make Eclector drop the next datum."
+  (if (%suppressed-p)
+      (progn (%skip stream count) nil)
+      (let ((value (%refuse reason)))
+        (%skip stream count)
+        value)))
+
+;;; `#` gate
+
+(defparameter *allowed-sharpsign-sub-chars*
+  '(#\\ #\* #\| #\B #\X #\O #\R
+    ;; Eclector's invalid-sub-char functions: a reader error, so a decode error.
+    #\Space #\Tab #\Newline #\Return #\Page #\Backspace #\< #\))
+  "Sub-chars of `#` kept from Eclector's standard readtable. `#(` is kept too,
+wrapped for depth. Every other sub-char is refused.")
+
+(defun %sub-char-reason (sub-char)
+  (case (char-upcase sub-char)
+    (#\. :read-eval)
+    (#\S :structure)
+    ((#\+ #\-) :feature-expression)
+    (#\: :uninterned-symbol)
+    ((#\= #\#) :label)
+    (t :dispatch-macro)))
+
+(defun %sub-char-objects (sub-char)
+  "Objects the refused construct still owns after its sub-char."
+  (case sub-char
+    ((#\+ #\-) 2)
+    (#\# 0)
+    (t 1)))
+
+(defun %sharpsign-gate (dispatcher)
+  "Wrap the `#` DISPATCHER: an unknown sub-char becomes a refusal."
+  (lambda (stream char)
+    (block gate
+      (let ((sub-char
+              (block refused
+                (return-from gate
+                  (handler-case (funcall dispatcher stream char)
+                    (eclector.readtable:unknown-macro-sub-character (c)
+                      (return-from refused
+                        (eclector.readtable:sub-character c))))))))
+        (%refuse-construct stream
+                           (%sub-char-reason sub-char)
+                           (%sub-char-objects sub-char))))))
+
+;;; Depth
+
+(defun %depth-counting (function)
+  "Wrap reader macro FUNCTION: count one level, refuse :DEPTH before reading."
+  (lambda (&rest arguments)
+    (let ((*safe-depth* (1+ *safe-depth*)))
+      (when (> *safe-depth* *safe-max-depth*)
+        (%refuse :depth :restartable nil))
+      (apply function arguments))))
+
+;;; Backquote and comma
+
+(defun %refuse-backquote (stream char)
+  (declare (ignore char))
+  (%refuse-construct stream :dispatch-macro 1))
+
+(defun %refuse-comma (stream char)
+  (declare (ignore char))
+  (when (member (peek-char nil stream nil nil) '(#\@ #\.))
+    (read-char stream))
+  (%refuse-construct stream :dispatch-macro 1))
+
+;;; Readtable
+
+(defun %make-safe-readtable ()
+  (let* ((standard eclector.reader:*readtable*)
+         (readtable (eclector.readtable:copy-readtable standard)))
+    ;; A fresh, empty `#` sub-table: default-deny.
+    (eclector.readtable:make-dispatch-macro-character readtable #\# t)
+    (dolist (sub-char *allowed-sharpsign-sub-chars*)
+      (eclector.readtable:set-dispatch-macro-character
+       readtable #\# sub-char
+       (eclector.readtable:get-dispatch-macro-character standard #\# sub-char)))
+    (eclector.readtable:set-dispatch-macro-character
+     readtable #\# #\(
+     (%depth-counting
+      (eclector.readtable:get-dispatch-macro-character standard #\# #\()))
+    (dolist (char '(#\( #\'))
+      (eclector.readtable:set-macro-character
+       readtable char
+       (%depth-counting (eclector.readtable:get-macro-character standard char))))
+    (eclector.readtable:set-macro-character readtable #\` #'%refuse-backquote)
+    (eclector.readtable:set-macro-character readtable #\, #'%refuse-comma)
+    (eclector.readtable:set-macro-character
+     readtable #\#
+     (%sharpsign-gate (eclector.readtable:get-macro-character readtable #\#))
+     t)
+    readtable))
+
+(defparameter *safe-readtable* (%make-safe-readtable)
+  "Eclector readtable of SAFE-READ-SEXP. Read-only after load.")
+
+;;; Client
+
+(defun %allowed-symbol (client name keywordp)
+  (find-if (lambda (symbol)
+             (and (eq keywordp (keywordp symbol))
+                  (string= name (symbol-name symbol))))
+           (safe-client-symbols client)))
+
+(defmethod eclector.reader:interpret-symbol
+    ((client safe-client) stream package-indicator name internp)
+  (declare (ignore stream internp))
+  (flet ((unknown ()
+           (if (eq (safe-client-unknown-symbol client) :error)
+               (%refuse :unknown-symbol)
+               (copy-seq name))))
+    (case package-indicator
+      (:current (cond ((string= name "NIL") nil)
+                      ((string= name "T") t)
+                      ((%allowed-symbol client name nil))
+                      (t (unknown))))
+      (:keyword (or (%allowed-symbol client name t) (unknown)))
+      ;; NIL (`#:`) cannot get here: `#:` is refused at the gate.
+      ((nil) (%refuse :uninterned-symbol))
+      ;; A package name: refused before any package lookup.
+      (t (%refuse :qualified-symbol)))))
+
+;;; Backstops: unreachable with *SAFE-READTABLE*; a wrong readtable refuses
+;;; instead of evaluating.
+
+(defmethod eclector.reader:evaluate-expression ((client safe-client) expression)
+  (declare (ignore expression))
+  (%refuse :read-eval :restartable nil))
+
+(defmethod eclector.reader:make-structure-instance ((client safe-client) name initargs)
+  (declare (ignore name initargs))
+  (%refuse :structure :restartable nil))
+
+(defmethod eclector.reader:check-feature-expression ((client safe-client) feature-expression)
+  (declare (ignore feature-expression))
+  (%refuse :feature-expression :restartable nil))
+
+(defmethod eclector.reader:evaluate-feature-expression ((client safe-client) feature-expression)
+  (declare (ignore feature-expression))
+  (%refuse :feature-expression :restartable nil))
+
+;;; Entry point
+
+(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
+  "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
+input stream) without interning or evaluating. Symbols read as the SYMBOLS
+entry of that name, or else as a string (UNKNOWN-SYMBOL :STRING) or a refusal
+(:ERROR). Refused syntax signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the
+datum, except for :DEPTH); other bad input signals SERDES-DECODE-ERROR."
+  (check-type symbols list)
+  (check-type unknown-symbol (member :string :error))
+  (check-type max-depth (integer 0))
+  (let ((eclector.reader:*client*
+          (make-instance 'safe-client :symbols symbols
+                                      :unknown-symbol unknown-symbol))
+        (eclector.reader:*readtable* *safe-readtable*)
+        (*safe-depth* 0)
+        (*safe-max-depth* max-depth)
+        (*read-suppress* nil)
+        (*read-eval* nil)
+        (*read-base* 10)
+        (*read-default-float-format* 'single-float))
+    (flet ((read-one (stream)
+             (eclector.reader:read stream t nil)))
+      (handler-case
+          (etypecase source
+            (string
+             (with-input-from-string (stream source)
+               (read-one stream)))
+            ((vector (unsigned-byte 8))
+             (with-input-from-string
+                 (stream (babel:octets-to-string source :encoding :utf-8))
+               (read-one stream)))
+            (stream
+             (read-one source)))
+        ;; SERDES-ERRORs (refusals) are not caught: the caller's handlers see
+        ;; them with USE-VALUE live.
+        ((and error (not serdes-error)) (e)
+          (error 'serdes-decode-error
+                 :message (format nil "sexp safe read failed: ~A" e)
+                 :cause e))))))

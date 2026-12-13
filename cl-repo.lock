@@ -1,5 +1,8 @@
 ;;; cl-repo.lock -- auto-generated, do not edit
-((:system "alexandria" :version "1.0.1" :index-digest
+((:system "acclimation" :version "2024.05.20" :index-digest
+  "sha256:124a18dabff3e455fe8be19480a5a070fc47bddfa44fbded15b2d76fbc2189f9"
+  :registry "https://ghcr.io")
+ (:system "alexandria" :version "1.0.1" :index-digest
   "sha256:bf8a088cb72d10749fba2ad60f9896e47b2e7dd93a2bd590ff02bf214d04ed09"
   :registry "https://ghcr.io" :source-digest
   "sha256:31bc8baf9d023975d68e794b6c61d1ea391421ed82b7b87b4a6cd94a6d49cf9c")
@@ -13,8 +16,14 @@
  (:system "cl-ppcre" :version "2.1.2" :index-digest
   "sha256:87838d0bb421286e3e8797b5068f45750d1ff9c529af2758b5349731ea55ccdb"
   :registry "https://ghcr.io")
+ (:system "closer-mop" :version "1.0.0" :index-digest
+  "sha256:fc3ba31cf31e7453c89c0d435696f3095faf9682db517a733c6bc2365d8612b1"
+  :registry "https://ghcr.io")
  (:system "dissect" :version "1.0.0" :index-digest
   "sha256:ad260c48c9d7e7551f83c25d859ac1ad1c708e24c11ef727ddc675658f1b1d2c"
+  :registry "https://ghcr.io")
+ (:system "eclector" :version "0.12.0" :index-digest
+  "sha256:0f881202d69a018d9d95fbd2e51dd09b25a8108dc672a7502aef5e1527a82c69"
   :registry "https://ghcr.io")
  (:system "rove" :version "0.12.1" :index-digest
   "sha256:f7d536c18f0f80353ab8aa555fd58a2069c8386fc97c3b771ce7b6711a67786b"
@@ -30,6 +39,6 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("serdes-protocol.asd"
-   "sha256:bf7283640802c832b822d365467b647b401aa00c5682b96373fe02799af7bd99")
+   "sha256:6fab415483889ed00d7fa924aff88b4d087f2e8953fa19c1cf8559476e85508e")
   ("sexp-protocol.asd"
-   "sha256:8cf345b84d8230b1faa8bbbfdb28fc0f39c5a0dfa688cb3544fd109e7d8e9159")))
+   "sha256:e893151922c01bc898974bb6936c6c0090c37c2f485b6e9f19674b0347fefb37")))

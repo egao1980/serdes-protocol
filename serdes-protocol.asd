@@ -20,6 +20,7 @@
   :components ((:file "package")
                (:file "serdes-test")
                (:file "sexp-test")
+               (:file "sexp-safe-test")
                (:file "stream-test")
                (:file "serdes11-test")
                (:file "event-test"))
