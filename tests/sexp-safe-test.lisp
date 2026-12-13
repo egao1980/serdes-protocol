@@ -72,6 +72,41 @@
                    "permit" :symbols '(permit) :unknown-symbol :error)))
   (ok (equal '(1 :x) (read-replacing "(1 foo)" :x :unknown-symbol :error))))
 
+(deftest safe-read-unknown-symbol-function
+  ;; serdes-protocol#20: a function gets (name keywordp); its value is the datum.
+  (let ((calls '()))
+    (ok (equal '(permit "plan-mode" "MyPolicy" (:kw "OPT") t nil)
+               (sexp-protocol:safe-read-sexp
+                "(permit plan-mode \"MyPolicy\" :opt t nil)"
+                :symbols '(permit)
+                :unknown-symbol (lambda (name keywordp)
+                                  (push (list name keywordp) calls)
+                                  (if keywordp
+                                      (list :kw name)
+                                      (string-downcase name))))))
+    (ok (equal '(("OPT" t) ("PLAN-MODE" nil)) calls)))
+  (ok (equal '("Mixed") (sexp-protocol:safe-read-sexp
+                         "(|Mixed|)" :unknown-symbol (lambda (n k) (declare (ignore k)) n))))
+  ;; Not called for allowlisted words or refused syntax.
+  (ok (eq :qualified-symbol
+          (unsafe-reason (lambda ()
+                           (sexp-protocol:safe-read-sexp
+                            "cl-user::foo" :unknown-symbol (lambda (n k) (declare (ignore k)) n))))))
+  ;; An error in the function is a decode error.
+  (ok (signals (sexp-protocol:safe-read-sexp
+                "foo" :unknown-symbol (lambda (n k) (declare (ignore n k)) (error "no")))
+               'serdes-decode-error))
+  (ok (signals (sexp-protocol:safe-read-sexp "foo" :unknown-symbol :bogus)
+               'type-error))
+  ;; Backend keys.
+  (let ((down (lambda (n k) (declare (ignore k)) (string-downcase n))))
+    (ok (equal '("abc")
+               (backend-decode (sexp-protocol:make-sexp-backend :safe t :unknown-symbol down)
+                               "(abc)")))
+    (ok (equal '("abc")
+               (backend-decode (sexp-protocol:make-sexp-backend)
+                               "(abc)" :safe t :unknown-symbol down)))))
+
 (deftest safe-read-never-interns
   (let ((name (fresh-probe-name)))
     (ok (equal (list name name)

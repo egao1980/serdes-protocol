@@ -168,16 +168,18 @@ wrapped for depth. Every other sub-char is refused.")
 (defmethod eclector.reader:interpret-symbol
     ((client safe-client) stream package-indicator name internp)
   (declare (ignore stream internp))
-  (flet ((unknown ()
-           (if (eq (safe-client-unknown-symbol client) :error)
-               (%refuse :unknown-symbol)
-               (copy-seq name))))
+  (flet ((unknown (keywordp)
+           (let ((policy (safe-client-unknown-symbol client)))
+             (case policy
+               (:error (%refuse :unknown-symbol))
+               (:string (copy-seq name))
+               (t (funcall policy (copy-seq name) keywordp))))))
     (case package-indicator
       (:current (cond ((string= name "NIL") nil)
                       ((string= name "T") t)
                       ((%allowed-symbol client name nil))
-                      (t (unknown))))
-      (:keyword (or (%allowed-symbol client name t) (unknown)))
+                      (t (unknown nil))))
+      (:keyword (or (%allowed-symbol client name t) (unknown t)))
       ;; NIL (`#:`) cannot get here: `#:` is refused at the gate.
       ((nil) (%refuse :uninterned-symbol))
       ;; A package name: refused before any package lookup.
@@ -207,11 +209,14 @@ wrapped for depth. Every other sub-char is refused.")
 (defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
   "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
 input stream) without interning or evaluating. Symbols read as the SYMBOLS
-entry of that name, or else as a string (UNKNOWN-SYMBOL :STRING) or a refusal
-(:ERROR). Refused syntax signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the
-datum, except for :DEPTH); other bad input signals SERDES-DECODE-ERROR."
+entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
+gives its name, :ERROR refuses it, a function of (NAME KEYWORDP) gives its
+value (NAME in the reader's case, KEYWORDP true for :NAME). Refused syntax
+signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH);
+other bad input, an error in the function included, signals
+SERDES-DECODE-ERROR."
   (check-type symbols list)
-  (check-type unknown-symbol (member :string :error))
+  (check-type unknown-symbol (or (member :string :error) function))
   (check-type max-depth (integer 0))
   (let ((eclector.reader:*client*
           (make-instance 'safe-client :symbols symbols
