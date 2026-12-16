@@ -29,3 +29,36 @@
         (acc '()))
     (map-jsonl (lambda (v) (push v acc)) raw :format :sexp)
     (ok (equal '(2 1) acc))))
+
+(deftest close-character-streams
+  (loop for raw in (list (make-string-input-stream "123") (make-string-output-stream))
+        for wrap in (list #'make-input-stream #'make-output-stream)
+        for stream = (funcall wrap raw :format :sexp)
+        do (ok (open-stream-p stream))
+           (ok (close stream))
+           (ok (not (open-stream-p stream)))
+           (ok (not (open-stream-p raw)))
+           (close stream)
+           (ok (not (open-stream-p stream)))))
+
+(defclass binary-close-probe (trivial-gray-streams:fundamental-binary-input-stream
+                              trivial-gray-streams:fundamental-binary-output-stream)
+  ((calls :initform nil :accessor close-calls)))
+
+(defmethod stream-element-type ((stream binary-close-probe))
+  '(unsigned-byte 8))
+
+(defmethod close :before ((stream binary-close-probe) &key abort)
+  (push abort (close-calls stream)))
+
+(deftest close-binary-streams
+  (dolist (wrap (list #'make-input-stream #'make-output-stream))
+    (dolist (abort '(nil t))
+      (let* ((raw (make-instance 'binary-close-probe))
+             (stream (funcall wrap raw :format :sexp :element-type '(unsigned-byte 8))))
+        (ok (open-stream-p stream))
+        (ok (close stream :abort abort))
+        (ok (not (open-stream-p stream)))
+        (ok (not (open-stream-p raw)))
+        (close stream :abort (not abort))
+        (ok (equal (list abort) (close-calls raw)))))))
