@@ -65,10 +65,14 @@
   (force-output (underlying-stream s)))
 
 (defmethod close ((s serdes-input-stream) &key abort)
-  (close (underlying-stream s) :abort abort))
+  (when (open-stream-p s)
+    (close (underlying-stream s) :abort abort)
+    (call-next-method)))
 
 (defmethod close ((s serdes-output-stream) &key abort)
-  (close (underlying-stream s) :abort abort))
+  (when (open-stream-p s)
+    (close (underlying-stream s) :abort abort)
+    (call-next-method)))
 
 ;;; Factories
 
