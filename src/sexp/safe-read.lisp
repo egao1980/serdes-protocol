@@ -229,7 +229,7 @@ wrapped for depth. Every other sub-char is refused.")
                (read-one stream)))
             ((vector (unsigned-byte 8))
              (with-input-from-string
-                 (stream (babel:octets-to-string source :encoding :utf-8))
+                 (stream (encoding-protocol:decode-octets source :encoding :utf-8))
                (read-one stream)))
             (stream
              (read-one source)))
