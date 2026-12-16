@@ -20,6 +20,40 @@
           (ok (equalp #(2 3) v2))
           (ok (eq :eof (stream-decode-value in))))))))
 
+(deftest sexp-stream-multiline
+  (let* ((text (format nil "line1~%line2"))
+         (wire (with-output-to-string (raw)
+                 (let ((out (make-output-stream raw :format :sexp)))
+                   (stream-encode-value out text)
+                   (stream-encode-value out 42)))))
+    (dolist (safe '(nil t))
+      (let* ((backend (sexp-protocol:make-sexp-backend :safe safe))
+             (in (backend-make-input-stream backend (make-string-input-stream wire))))
+        (ok (equal text (stream-decode-value in)))
+        (ok (eql 42 (stream-decode-value in)))
+        (ok (eq :eof (stream-decode-value in)))))))
+
+(deftest sexp-stream-boundaries
+  (dolist (safe '(nil t))
+    (let ((backend (sexp-protocol:make-sexp-backend :safe safe)))
+      (flet ((input (text)
+               (backend-make-input-stream backend (make-string-input-stream text))))
+        (let ((in (input (format nil "(1~% 2) 3 ; end"))))
+          (ok (equal '(1 2) (stream-decode-value in)))
+          (ok (eql 3 (stream-decode-value in)))
+          (ok (eq :eof (stream-decode-value in))))
+        (ok (signals (stream-decode-value (input "\"unfinished")) 'serdes-decode-error))
+        (ok (signals (backend-decode backend "") 'serdes-decode-error))))))
+
+(deftest sexp-stream-safe-options
+  (let* ((*serdes-format* :sexp)
+         (*serdes-backend* (sexp-protocol:make-sexp-backend
+                            :safe t :symbols '(:ok) :unknown-symbol :error))
+         (raw (make-string-input-stream (format nil "#(:ok~% :null) :other")))
+         (in (make-input-stream raw :format :sexp)))
+    (ok (equalp #(:ok :null) (stream-decode-value in)))
+    (ok (signals (stream-decode-value in) 'sexp-protocol:sexp-unsafe-syntax))))
+
 (deftest map-jsonl-sexp
   ;; map-jsonl is format-agnostic line decode; use :sexp lines
   (let ((raw (with-output-to-string (o)
