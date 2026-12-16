@@ -153,7 +153,7 @@
        (values s (lambda () (close s)))))
     ((vector (unsigned-byte 8))
      (let ((s (make-string-input-stream
-               (babel:octets-to-string source :encoding :utf-8))))
+               (encoding-protocol:decode-octets source :encoding :utf-8))))
        (values s (lambda () (close s)))))
     (pathname
      (let ((s (open source :direction :input :external-format :utf-8)))

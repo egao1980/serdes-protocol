@@ -111,7 +111,7 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
          (with-input-from-string (stream source)
            (read-one stream)))
         ((vector (unsigned-byte 8))
-         (with-input-from-string (stream (babel:octets-to-string source :encoding :utf-8))
+         (with-input-from-string (stream (encoding-protocol:decode-octets source :encoding :utf-8))
            (read-one stream)))
         (stream
          (read-one source))))))

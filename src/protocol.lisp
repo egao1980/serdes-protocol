@@ -279,7 +279,7 @@ Returns a string unless STREAM is supplied. Errors: file header."
   (let ((encoded (encode value :format format)))
     (if (%octet-vector-p encoded)
         encoded
-        (babel:string-to-octets encoded :encoding :utf-8))))
+        (encoding-protocol:encode-to-octets encoded :encoding :utf-8))))
 
 (defun decode-octets (octets &key (format *serdes-format*))
   "Decode OCTETS using FORMAT. Backends accept octets or UTF-8 text."
