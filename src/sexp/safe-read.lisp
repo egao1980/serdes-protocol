@@ -206,15 +206,7 @@ wrapped for depth. Every other sub-char is refused.")
 
 ;;; Entry point
 
-(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
-  "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
-input stream) without interning or evaluating. Symbols read as the SYMBOLS
-entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
-gives its name, :ERROR refuses it, a function of (NAME KEYWORDP) gives its
-value (NAME in the reader's case, KEYWORDP true for :NAME). Refused syntax
-signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH);
-other bad input, an error in the function included, signals
-SERDES-DECODE-ERROR."
+(defun %safe-read-sexp (source eof-error-p symbols unknown-symbol max-depth)
   (check-type symbols list)
   (check-type unknown-symbol (or (member :string :error) function))
   (check-type max-depth (integer 0))
@@ -229,7 +221,7 @@ SERDES-DECODE-ERROR."
         (*read-base* 10)
         (*read-default-float-format* 'single-float))
     (flet ((read-one (stream)
-             (eclector.reader:read stream t nil)))
+             (eclector.reader:read stream eof-error-p :eof)))
       (handler-case
           (etypecase source
             (string
@@ -247,3 +239,14 @@ SERDES-DECODE-ERROR."
           (error 'serdes-decode-error
                  :message (format nil "sexp safe read failed: ~A" e)
                  :cause e))))))
+
+(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
+  "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
+input stream) without interning or evaluating. Symbols read as the SYMBOLS
+entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
+gives its name, :ERROR refuses it, a function of (NAME KEYWORDP) gives its
+value (NAME in the reader's case, KEYWORDP true for :NAME). Refused syntax
+signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH);
+other bad input, an error in the function included, signals
+SERDES-DECODE-ERROR."
+  (%safe-read-sexp source t symbols unknown-symbol max-depth))

@@ -96,15 +96,16 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
      (mapcar #'%from-sexpr value))
     (t value)))
 
-(defun %read-sexpr (source)
+(defun %read-sexpr (source eof-error-p)
   (let ((*read-eval* nil)
         (*package* (find-package :cl-user))
         (eof (list :eof)))
     (labels ((read-one (stream)
                (let ((object (read stream nil eof)))
-                 (when (eq object eof)
-                   (error 'serdes-decode-error :message "empty S-expression input"))
-                 object)))
+                 (cond ((not (eq object eof)) object)
+                       (eof-error-p
+                        (error 'serdes-decode-error :message "empty S-expression input"))
+                       (t :eof)))))
       (etypecase source
         (string
          (with-input-from-string (stream source)
@@ -130,29 +131,42 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
       (error 'serdes-encode-error
              :message (format nil "sexp encode failed: ~A" e)))))
 
-(defmethod backend-decode ((backend sexp-backend) source
-                           &key (safe nil safe-p) (symbols nil symbols-p)
-                             unknown-symbol max-depth)
-  "Keys given here override the backend's."
+(defun %decode-sexpr (backend source eof-error-p
+                      &key (safe (%backend-safe backend))
+                        (symbols (%backend-symbols backend)) unknown-symbol max-depth)
   (handler-case
       (%from-sexpr
-       (if (if safe-p safe (%backend-safe backend))
-           (safe-read-sexp source
-                           :symbols (append (if symbols-p
-                                                symbols
-                                                (%backend-symbols backend))
-                                            '(:object :null :true :false))
-                           :unknown-symbol (or unknown-symbol
-                                               (%backend-unknown-symbol backend))
-                           :max-depth (or max-depth
-                                          (%backend-max-depth backend)))
-           (%read-sexpr source)))
+       (if safe
+           (%safe-read-sexp source eof-error-p
+                            (append symbols '(:object :null :true :false))
+                            (or unknown-symbol (%backend-unknown-symbol backend))
+                            (or max-depth (%backend-max-depth backend)))
+           (%read-sexpr source eof-error-p)))
     ;; SERDES-ERRORs are not caught, so a USE-VALUE of SEXP-UNSAFE-SYNTAX
     ;; stays reachable through DECODE.
     ((and error (not serdes-error)) (e)
       (error 'serdes-decode-error
              :message (format nil "sexp decode failed: ~A" e)
              :cause e))))
+
+(defmethod backend-decode ((backend sexp-backend) source
+                           &rest options &key safe symbols unknown-symbol max-depth)
+  "Keys given here override the backend's."
+  (declare (ignore safe symbols unknown-symbol max-depth))
+  (apply #'%decode-sexpr backend source t options))
+
+(defclass sexp-character-input-stream (serdes-character-input-stream) ())
+
+(defmethod backend-make-input-stream ((backend sexp-backend) underlying
+                                      &key (element-type 'character))
+  (if (subtypep element-type 'character)
+      (make-instance 'sexp-character-input-stream :underlying underlying :backend backend)
+      (call-next-method)))
+
+(defmethod stream-decode-value ((stream sexp-character-input-stream) &key)
+  ;; The reader knows where a datum ends, even across newlines. Only EOF
+  ;; between datums is normal. EOF inside a datum remains a decode error.
+  (%decode-sexpr (stream-backend stream) (underlying-stream stream) nil))
 
 (defun use-sexp-backend (&rest options &key safe symbols unknown-symbol max-depth)
   "Register and select the S-expression backend. Returns the backend."

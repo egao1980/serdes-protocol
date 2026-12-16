@@ -5,7 +5,7 @@ CLOS **serialize / deserialize** protocol for [cl-stack](https://github.com/egao
 | System | Role | OCI |
 |--------|------|-----|
 | `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.4.1** |
-| `sexp-protocol` | `:sexp` implementor (`prin1` / `read`, `*read-eval*` nil); safe read for untrusted text | **0.5.0** |
+| `sexp-protocol` | `:sexp` implementor (`prin1` / `read`, `*read-eval*` nil); safe read for untrusted text | **0.5.1** |
 
 JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) **0.2.0** (hard-depends this package).
 
@@ -29,6 +29,8 @@ Closing a stream created by `make-input-stream` or `make-output-stream` closes b
 
 **Errors** (0.3.0): `encode` / `decode` let a `serdes-error` through as signalled and turn any other backend `error` into `serdes-encode-error` / `serdes-decode-error`, signalled where the backend signalled it. The original is `serdes-error-cause`, and the backend's restarts stay active and associated, so a `handler-bind` around `decode` can invoke them: `(invoke-restart 'skip)`, `(use-value v e)`. The rules are in the header of `src/protocol.lisp`.
 
+
+**SEXP value streams** (sexp-protocol 0.5.1) read one complete expression per call to `stream-decode-value`. Strings and lists may span lines. Both the plain and safe readers return `:eof` between values at the end of input and signal `serdes-decode-error` for an unfinished value. JSONL still reads one record per line.
 
 **Event parsers** (0.4.0): `close-event-parser` releases what the parser opened (the file for a pathname source); a caller's stream stays open. `with-event-parser` and `map-events` close on exit and unwind. A parser from `make-event-parser` is the caller's to close. Backends that own resources add a `close-event-parser` method.
 
