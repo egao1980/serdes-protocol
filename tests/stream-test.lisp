@@ -64,6 +64,15 @@
     (map-jsonl (lambda (v) (push v acc)) raw :format :sexp)
     (ok (equal '(2 1) acc))))
 
+(deftest jsonl-keeps-line-boundaries
+  ;; The test backend returns its source unchanged. Each call must see
+  ;; exactly one line, including any spaces between tokens.
+  (let ((*serdes-format* :json)
+        (*serdes-backend* (make-instance 'octet-backend))
+        (lines '()))
+    (map-jsonl (lambda (line) (push line lines)) (format nil "[1, 2]~%3"))
+    (ok (equal '("3" "[1, 2]") lines))))
+
 (deftest close-character-streams
   (loop for raw in (list (make-string-input-stream "123") (make-string-output-stream))
         for wrap in (list #'make-input-stream #'make-output-stream)
