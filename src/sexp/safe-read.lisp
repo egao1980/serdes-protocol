@@ -2,13 +2,17 @@
 ;;;;
 ;;;; Eclector reads with a private readtable and a client:
 ;;;; - `#` is default-deny: its sub-table holds only the plain-data
-;;;;   sub-chars; every other sub-char reaches Eclector's
-;;;;   UNKNOWN-MACRO-SUB-CHARACTER, which one gate turns into
+;;;;   sub-chars; our own `#` reader macro reads the numeric argument
+;;;;   (at most MAX-DIGITS digits) and refuses any other sub-char with
 ;;;;   SEXP-UNSAFE-SYNTAX before anything after the sub-char is read.
 ;;;; - INTERPRET-SYMBOL on the client compares names with the allowlist;
 ;;;;   it never interns and never looks a package up.
 ;;;; - `(`, `#(` and `'` count depth and refuse on open.
 ;;;; - Backquote and comma are refused (:dispatch-macro).
+;;;; - Nothing costs more than linear time or memory in the input
+;;;;   (serdes-protocol#38): a `#(` / `#*` length prefix must equal the
+;;;;   element count; number tokens and #B/#O/#X/#R digits stop at
+;;;;   MAX-DIGITS, float exponents at *MAX-FLOAT-EXPONENT*.
 ;;;; Exported Eclector API only.
 
 (in-package #:sexp-protocol)
@@ -23,6 +27,9 @@
 
 (defvar *safe-max-depth* 1000
   "MAX-DEPTH of the running SAFE-READ-SEXP.")
+
+(defvar *safe-max-digits* 10000
+  "MAX-DIGITS of the running SAFE-READ-SEXP.")
 
 ;;; Refusal
 
@@ -72,7 +79,8 @@ Always one value: zero values would make Eclector drop the next datum."
     ;; Eclector's invalid-sub-char functions: a reader error, so a decode error.
     #\Space #\Tab #\Newline #\Return #\Page #\Backspace #\< #\))
   "Sub-chars of `#` kept from Eclector's standard readtable. `#(` is kept too,
-wrapped for depth. Every other sub-char is refused.")
+wrapped for depth and length; `#*` is wrapped for length and #B/#O/#X/#R for
+digits. Every other sub-char is refused.")
 
 (defun %sub-char-reason (sub-char)
   (case (char-upcase sub-char)
@@ -90,20 +98,28 @@ wrapped for depth. Every other sub-char is refused.")
     (#\# 0)
     (t 1)))
 
-(defun %sharpsign-gate (dispatcher)
-  "Wrap the `#` DISPATCHER: an unknown sub-char becomes a refusal."
+(defun %sharpsign-dispatcher (readtable)
+  "The `#` reader macro of READTABLE. Reads the numeric argument itself, at
+most *SAFE-MAX-DIGITS* digits (Eclector's parse of it is quadratic), then calls
+the sub-char's function; an unknown sub-char becomes a refusal."
   (lambda (stream char)
-    (block gate
-      (let ((sub-char
-              (block refused
-                (return-from gate
-                  (handler-case (funcall dispatcher stream char)
-                    (eclector.readtable:unknown-macro-sub-character (c)
-                      (return-from refused
-                        (eclector.readtable:sub-character c))))))))
-        (%refuse-construct stream
-                           (%sub-char-reason sub-char)
-                           (%sub-char-objects sub-char))))))
+    (declare (ignore char))
+    (let ((parameter nil)
+          (digits 0))
+      (loop for sub-char = (read-char stream t nil t)
+            for value = (digit-char-p sub-char)
+            while value
+            do (when (> (incf digits) *safe-max-digits*)
+                 (%refuse :numeric-argument :restartable nil))
+               (setf parameter (+ (* 10 (or parameter 0)) value))
+            finally (let ((function (eclector.readtable:get-dispatch-macro-character
+                                     readtable #\# sub-char)))
+                      (return
+                       (if function
+                           (funcall function stream sub-char parameter)
+                           (%refuse-construct stream
+                                              (%sub-char-reason sub-char)
+                                              (%sub-char-objects sub-char)))))))))
 
 ;;; Depth
 
@@ -114,6 +130,51 @@ wrapped for depth. Every other sub-char is refused.")
       (when (> *safe-depth* *safe-max-depth*)
         (%refuse :depth :restartable nil))
       (apply function arguments))))
+
+;;; Length and digits (serdes-protocol#38)
+
+(defun %length-checked (function)
+  "Wrap the `#(` or `#*` FUNCTION: read the elements without the length
+prefix, then refuse :VECTOR-LENGTH unless the prefix equals their count.
+Eclector would allocate the prefix's length before reading."
+  (lambda (stream sub-char parameter)
+    (let ((vector (funcall function stream sub-char nil)))
+      (if (or (null parameter)
+              (%suppressed-p)
+              (= parameter (length vector)))
+          vector
+          (%refuse :vector-length)))))
+
+(defun %digits-bounded (readtable function)
+  "Wrap the #B, #O, #X or #R FUNCTION: take its token (up to whitespace, a
+terminating macro char or the end), refuse :DIGITS past *SAFE-MAX-DIGITS*
+characters, else hand the token and its terminator to FUNCTION. Eclector's
+parse is quadratic in the digits."
+  (lambda (stream sub-char parameter)
+    (let ((token (make-string-output-stream))
+          (length 0))
+      (loop for char = (read-char stream nil nil t)
+            while char
+            do (when (member (eclector.readtable:syntax-type readtable char)
+                             '(:whitespace :terminating-macro))
+                 (unread-char char stream)
+                 ;; FUNCTION sees the same terminator as before.
+                 (write-char char token)
+                 (loop-finish))
+               (when (<= (incf length) *safe-max-digits*)
+                 (write-char char token)))
+      (if (and (> length *safe-max-digits*) (not (%suppressed-p)))
+          (%refuse :digits)
+          (with-input-from-string (in (get-output-stream-string token))
+            (funcall function in sub-char parameter))))))
+
+(defun %too-many-digits-p (token)
+  "True when TOKEN holds more than *SAFE-MAX-DIGITS* decimal digits: Eclector
+builds numbers digit by digit, in time quadratic in their count."
+  (let ((count 0))
+    (loop for char across token
+            thereis (and (digit-char-p char)
+                         (> (incf count) *safe-max-digits*)))))
 
 ;;; Backquote and comma
 
@@ -141,7 +202,18 @@ wrapped for depth. Every other sub-char is refused.")
     (eclector.readtable:set-dispatch-macro-character
      readtable #\# #\(
      (%depth-counting
-      (eclector.readtable:get-dispatch-macro-character standard #\# #\()))
+      (%length-checked
+       (eclector.readtable:get-dispatch-macro-character standard #\# #\())))
+    (eclector.readtable:set-dispatch-macro-character
+     readtable #\# #\*
+     (%length-checked
+      (eclector.readtable:get-dispatch-macro-character standard #\# #\*)))
+    (dolist (sub-char '(#\B #\O #\X #\R))
+      (eclector.readtable:set-dispatch-macro-character
+       readtable #\# sub-char
+       (%digits-bounded
+        readtable
+        (eclector.readtable:get-dispatch-macro-character standard #\# sub-char))))
     (dolist (char '(#\( #\'))
       (eclector.readtable:set-macro-character
        readtable char
@@ -149,9 +221,7 @@ wrapped for depth. Every other sub-char is refused.")
     (eclector.readtable:set-macro-character readtable #\` #'%refuse-backquote)
     (eclector.readtable:set-macro-character readtable #\, #'%refuse-comma)
     (eclector.readtable:set-macro-character
-     readtable #\#
-     (%sharpsign-gate (eclector.readtable:get-macro-character readtable #\#))
-     t)
+     readtable #\# (%sharpsign-dispatcher readtable) t)
     readtable))
 
 (defparameter *safe-readtable* (%make-safe-readtable)
@@ -225,11 +295,11 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
 (defmethod eclector.reader:interpret-token :around
   ((client safe-client) stream token escape-ranges)
   (declare (ignore stream))
-  (if (and (null escape-ranges)
-           (not (%suppressed-p))
-           (%exponent-too-large-p token))
-      (%refuse :exponent)
-      (call-next-method)))
+  ;; An escaped token is a symbol: Eclector builds no number from it.
+  (cond ((or escape-ranges (%suppressed-p)) (call-next-method))
+        ((%too-many-digits-p token) (%refuse :digits))
+        ((%exponent-too-large-p token) (%refuse :exponent))
+        (t (call-next-method))))
 
 (defmethod eclector.reader:evaluate-expression ((client safe-client) expression)
   (declare (ignore expression))
@@ -249,22 +319,25 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
 
 ;;; Entry point
 
-(defun %safe-read-sexp (source eof-error-p symbols unknown-symbol max-depth)
+(defun %safe-read-sexp (source eof-error-p symbols unknown-symbol max-depth
+                        &key (eof-value :eof) (max-digits 10000))
   (check-type symbols list)
   (check-type unknown-symbol (or (member :string :error) function))
   (check-type max-depth (integer 0))
+  (check-type max-digits (integer 1))
   (let ((eclector.reader:*client*
           (make-instance 'safe-client :symbols symbols
                                       :unknown-symbol unknown-symbol))
         (eclector.reader:*readtable* *safe-readtable*)
         (*safe-depth* 0)
         (*safe-max-depth* max-depth)
+        (*safe-max-digits* max-digits)
         (*read-suppress* nil)
         (*read-eval* nil)
         (*read-base* 10)
         (*read-default-float-format* 'single-float))
     (flet ((read-one (stream)
-             (eclector.reader:read stream eof-error-p :eof)))
+             (eclector.reader:read stream eof-error-p eof-value)))
       (handler-case
           (etypecase source
             (string
@@ -283,13 +356,25 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
                  :message (format nil "sexp safe read failed: ~A" e)
                  :cause e))))))
 
-(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000))
+(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000)
+                                (max-digits 10000) (eof-error-p t) eof-value)
   "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
 input stream) without interning or evaluating. Symbols read as the SYMBOLS
 entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
 gives its name, :ERROR refuses it, a function of (NAME KEYWORDP) gives its
 value (NAME in the reader's case, KEYWORDP true for :NAME). Refused syntax
-signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH);
-other bad input, an error in the function included, signals
-SERDES-DECODE-ERROR."
-  (%safe-read-sexp source t symbols unknown-symbol max-depth))
+signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH
+and :NUMERIC-ARGUMENT); other bad input, an error in the function included,
+signals SERDES-DECODE-ERROR.
+
+Limits keep time and memory linear in the input: nesting past MAX-DEPTH
+(:DEPTH), a number or #B/#O/#X/#R token with more than MAX-DIGITS digits
+(:DIGITS), a `#` numeric argument longer than MAX-DIGITS (:NUMERIC-ARGUMENT),
+a `#(` or `#*` length prefix other than the element count (:VECTOR-LENGTH),
+a float exponent past *MAX-FLOAT-EXPONENT* (:EXPONENT).
+
+EOF-ERROR-P NIL: input that holds only whitespace and comments returns
+EOF-VALUE, as CL:READ; input that ends inside a datum still signals
+SERDES-DECODE-ERROR (its cause an END-OF-FILE)."
+  (%safe-read-sexp source eof-error-p symbols unknown-symbol max-depth
+                   :eof-value eof-value :max-digits max-digits))
