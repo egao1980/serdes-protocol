@@ -317,14 +317,59 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
   (declare (ignore feature-expression))
   (%refuse :feature-expression :restartable nil))
 
+;;; Length cap on stream sources (serdes-protocol#40). Eclector reads with
+;;; CL:READ-CHAR, so the cap sits in a stream between it and the caller's
+;;; stream. Reads, unreads and peeks go through to the caller's stream, so
+;;; the character after a token is left there as CL:READ leaves it.
+
+(defclass %length-capped-stream (trivial-gray-streams:fundamental-character-input-stream)
+  ((source :initarg :source :reader %capped-source)
+   (limit :initarg :limit :reader %capped-limit)
+   (count :initform 0 :accessor %capped-count))
+  (:documentation "SOURCE as read by one SAFE-READ-SEXP: refuses the
+character past LIMIT with SEXP-LIMIT-ERROR (:MAX-LENGTH)."))
+
+(defun %length-refusal (limit)
+  (error 'sexp-limit-error
+         :reason :input-length :limit :max-length :value limit
+         :message (format nil "input longer than max-length ~d characters" limit)))
+
+(defmethod stream-element-type ((stream %length-capped-stream))
+  'character)
+
+(defmethod trivial-gray-streams:stream-read-char ((stream %length-capped-stream))
+  (let ((char (read-char (%capped-source stream) nil :eof)))
+    (when (and (characterp char)
+               (> (incf (%capped-count stream)) (%capped-limit stream)))
+      (%length-refusal (%capped-limit stream)))
+    char))
+
+(defmethod trivial-gray-streams:stream-unread-char ((stream %length-capped-stream) char)
+  (decf (%capped-count stream))
+  (unread-char char (%capped-source stream))
+  nil)
+
+(defmethod trivial-gray-streams:stream-peek-char ((stream %length-capped-stream))
+  (peek-char nil (%capped-source stream) nil :eof))
+
+(defmethod trivial-gray-streams:stream-listen ((stream %length-capped-stream))
+  (listen (%capped-source stream)))
+
+(defmethod close ((stream %length-capped-stream) &key abort)
+  (declare (ignore abort))
+  ;; The caller's stream stays open.
+  nil)
+
 ;;; Entry point
 
 (defun %safe-read-sexp (source eof-error-p symbols unknown-symbol max-depth
-                        &key (eof-value :eof) (max-digits 10000))
+                        &key (eof-value :eof) (max-digits 10000)
+                          (max-length *sexp-max-length*))
   (check-type symbols list)
   (check-type unknown-symbol (or (member :string :error) function))
   (check-type max-depth (integer 0))
   (check-type max-digits (integer 1))
+  (check-type max-length (or null (integer 0)))
   (let ((eclector.reader:*client*
           (make-instance 'safe-client :symbols symbols
                                       :unknown-symbol unknown-symbol))
@@ -348,7 +393,10 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
                  (stream (encoding-protocol:decode-octets source :encoding :utf-8))
                (read-one stream)))
             (stream
-             (read-one source)))
+             (read-one (if max-length
+                           (make-instance '%length-capped-stream
+                                          :source source :limit max-length)
+                           source))))
         ;; SERDES-ERRORs (refusals) are not caught: the caller's handlers see
         ;; them with USE-VALUE live.
         ((and error (not serdes-error)) (e)
@@ -357,15 +405,16 @@ float's range ends near 1e308; the rest is headroom for long mantissas.")
                  :cause e))))))
 
 (defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000)
-                                (max-digits 10000) (eof-error-p t) eof-value)
+                                (max-digits 10000) (max-length *sexp-max-length*)
+                                (eof-error-p t) eof-value)
   "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
 input stream) without interning or evaluating. Symbols read as the SYMBOLS
 entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
 gives its name, :ERROR refuses it, a function of (NAME KEYWORDP) gives its
 value (NAME in the reader's case, KEYWORDP true for :NAME). Refused syntax
-signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH
-and :NUMERIC-ARGUMENT); other bad input, an error in the function included,
-signals SERDES-DECODE-ERROR.
+signals SEXP-UNSAFE-SYNTAX (USE-VALUE replaces the datum, except for :DEPTH,
+:NUMERIC-ARGUMENT and :INPUT-LENGTH); other bad input, an error in the
+function included, signals SERDES-DECODE-ERROR.
 
 Limits keep time and memory linear in the input: nesting past MAX-DEPTH
 (:DEPTH), a number or #B/#O/#X/#R token with more than MAX-DIGITS digits
@@ -373,8 +422,15 @@ Limits keep time and memory linear in the input: nesting past MAX-DEPTH
 a `#(` or `#*` length prefix other than the element count (:VECTOR-LENGTH),
 a float exponent past *MAX-FLOAT-EXPONENT* (:EXPONENT).
 
+MAX-LENGTH (default *SEXP-MAX-LENGTH*, 16 Mi; NIL: no cap) bounds the
+characters this read takes from a stream SOURCE, whitespace, comments and
+the character after a final token included: the next one signals
+SEXP-LIMIT-ERROR (reason :INPUT-LENGTH, limit :MAX-LENGTH, value MAX-LENGTH).
+A string or octet source is in memory already and is not counted.
+
 EOF-ERROR-P NIL: input that holds only whitespace and comments returns
 EOF-VALUE, as CL:READ; input that ends inside a datum still signals
 SERDES-DECODE-ERROR (its cause an END-OF-FILE)."
   (%safe-read-sexp source eof-error-p symbols unknown-symbol max-depth
-                   :eof-value eof-value :max-digits max-digits))
+                   :eof-value eof-value :max-digits max-digits
+                   :max-length max-length))

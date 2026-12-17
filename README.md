@@ -5,7 +5,7 @@ CLOS **serialize / deserialize** protocol for [cl-stack](https://github.com/egao
 | System | Role | OCI |
 |--------|------|-----|
 | `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.5.0** |
-| `sexp-protocol` | `:sexp` implementor (`prin1` / `read`, `*read-eval*` nil); safe read (the default) for untrusted text | **0.7.0** |
+| `sexp-protocol` | `:sexp` implementor (`prin1` / `read`, `*read-eval*` nil); safe read (the default) for untrusted text | **0.8.0** |
 
 JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) **0.2.0** (hard-depends this package).
 
@@ -35,6 +35,10 @@ Closing a stream created by `make-input-stream` or `make-output-stream` closes b
 **Event parsers** (0.4.0): `close-event-parser` releases what the parser opened (the file for a pathname source); a caller's stream stays open. `with-event-parser` and `map-events` close on exit and unwind. A parser from `make-event-parser` is the caller's to close. Backends that own resources add a `close-event-parser` method.
 
 **SEXP safe read** (`sexp-protocol` 0.4.0): `(safe-read-sexp source :symbols '(permit :confined))` reads untrusted text with Eclector and never interns or evaluates. Unknown symbols read as strings (or refuse with `:unknown-symbol :error`). 0.5.0: `:unknown-symbol` also takes a function `(name keywordp)`; its value is the datum, e.g. `(lambda (n k) (declare (ignore k)) (string-downcase n))` reads `plan-mode` as `"plan-mode"` while `"MyPolicy"` keeps its case. `pkg::x`, `#.`, `#S`, `#+`/`#-`, `#:`, labels, other `#` macros, backquote and nesting past `:max-depth` (default 1000) signal `sexp-unsafe-syntax` (a `serdes-decode-error`; `sexp-unsafe-syntax-reason`), with `use-value` for all but `:depth`. `(make-sexp-backend :safe t)` / `(use-sexp-backend :safe t)` decode through it; `backend-decode` takes the same keys.
+
+**0.8.0 (sexp-protocol):**
+- Stream sources have a length cap (#40): one `safe-read-sexp` takes at most `:max-length` characters from a stream (default `*sexp-max-length*`, 16 Mi; `nil`: no cap). The next one signals `sexp-limit-error` (a `sexp-unsafe-syntax`, reason `:input-length`; `sexp-limit-error-limit` → `:max-length`, `sexp-limit-error-value` → the cap; no `use-value`). An endless string, token or list from a peer stops there. Strings and octet vectors are in memory already and are not counted.
+- `make-sexp-backend`, `use-sexp-backend` and `backend-decode` take `:max-length`; a backend made without it reads `*sexp-max-length*` when it decodes, so `stream-decode-value` is capped too.
 
 **0.7.0 (sexp-protocol):**
 - Safe read stays linear in time and memory (#38). A `#(` / `#*` length prefix must equal the element count (`:vector-length`): `#3000000(0)` no longer allocates. Number tokens and `#b` / `#o` / `#x` / `#r` digits stop at `:max-digits` (default 10000, `:digits`); a `#` numeric argument longer than that refuses with `:numeric-argument` (no `use-value`).

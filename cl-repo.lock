@@ -44,4 +44,4 @@
  (("serdes-protocol.asd"
    "sha256:1f6da0824accd5cb82650d7bd882a0e3068db72793060a78509682881133b6f5")
   ("sexp-protocol.asd"
-   "sha256:9d686185bf40ea6fb98a30b0bf0cd0a6b5868bbe16258541ddbfa074bc87d2c0")))
+   "sha256:454505a818a48d351fbcdf9493b5d9d09b064b91a9fc3f67205e7c22b49fd00f")))
