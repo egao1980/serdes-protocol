@@ -6,10 +6,13 @@
    (unknown-symbol :initarg :unknown-symbol :initform :string
                    :reader %backend-unknown-symbol)
    (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth)
-   (max-digits :initarg :max-digits :initform 10000 :reader %backend-max-digits))
+   (max-digits :initarg :max-digits :initform 10000 :reader %backend-max-digits)
+   (max-length :initarg :max-length :initform :default :reader %backend-max-length
+               :documentation "Characters one read may take from a stream; NIL: no
+cap; :DEFAULT: *SEXP-MAX-LENGTH* at read time (0.8.0, #40)."))
   (:documentation "The :sexp backend. SAFE (the default) decodes through
-SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL, MAX-DEPTH and MAX-DIGITS; SAFE NIL
-uses CL:READ (*READ-EVAL* NIL), for trusted text only."))
+SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL, MAX-DEPTH, MAX-DIGITS and
+MAX-LENGTH; SAFE NIL uses CL:READ (*READ-EVAL* NIL), for trusted text only."))
 
 ;;; Safe read (0.4.0, serdes-protocol#10): the condition. The reader is in
 ;;; safe-read.lisp; API: cl-stack docs/capabilities/serdes.md, "SEXP safe read".
@@ -21,16 +24,32 @@ uses CL:READ (*READ-EVAL* NIL), for trusted text only."))
                      (sexp-unsafe-syntax-reason c)
                      (serdes-error-message c)))))
 
-(defun make-sexp-backend (&key (safe t) symbols unknown-symbol max-depth max-digits)
+(define-condition sexp-limit-error (sexp-unsafe-syntax)
+  ((limit :initarg :limit :reader sexp-limit-error-limit :initform nil
+          :documentation "Which limit: :MAX-LENGTH.")
+   (value :initarg :value :reader sexp-limit-error-value :initform nil
+          :documentation "The limit in force."))
+  (:documentation "Input over a limit of SAFE-READ-SEXP (0.8.0, #40). A
+SEXP-UNSAFE-SYNTAX, so a SERDES-DECODE-ERROR; no USE-VALUE restart."))
+
+(defvar *sexp-max-length* (* 16 1024 1024)
+  "Default cap on the characters one SAFE-READ-SEXP takes from a stream
+source (0.8.0, #40): 16 Mi. NIL: no cap. String and octet sources are in
+memory already and are not counted.")
+
+(defun make-sexp-backend (&key (safe t) symbols unknown-symbol max-depth max-digits
+                            (max-length :default))
   "A :sexp backend. SAFE (default T): decode with SAFE-READ-SEXP (allowlist
 SYMBOLS plus :OBJECT :NULL :TRUE :FALSE); SAFE NIL: CL:READ, for trusted text
-only. NIL for the other keys takes the defaults."
+only. NIL for the other keys takes the defaults, except MAX-LENGTH: NIL is no
+cap, and left out it is *SEXP-MAX-LENGTH* when the backend reads."
   (make-instance 'sexp-backend
                  :safe safe
                  :symbols symbols
                  :unknown-symbol (or unknown-symbol :string)
                  :max-depth (or max-depth 1000)
-                 :max-digits (or max-digits 10000)))
+                 :max-digits (or max-digits 10000)
+                 :max-length max-length))
 
 (defun %key-string (key)
   (etypecase key
@@ -131,7 +150,7 @@ other list stays a list (serdes-protocol#33)."
 (defun %decode-sexpr (backend source eof-error-p
                       &key (safe (%backend-safe backend))
                         (symbols (%backend-symbols backend)) unknown-symbol max-depth
-                        max-digits)
+                        max-digits (max-length (%backend-max-length backend)))
   (handler-case
       (%from-sexpr
        (if safe
@@ -139,7 +158,10 @@ other list stays a list (serdes-protocol#33)."
                             (append symbols '(:object :null :true :false))
                             (or unknown-symbol (%backend-unknown-symbol backend))
                             (or max-depth (%backend-max-depth backend))
-                            :max-digits (or max-digits (%backend-max-digits backend)))
+                            :max-digits (or max-digits (%backend-max-digits backend))
+                            :max-length (if (eq max-length :default)
+                                            *sexp-max-length*
+                                            max-length))
            (%read-sexpr source eof-error-p)))
     ;; SERDES-ERRORs are not caught, so a USE-VALUE of SEXP-UNSAFE-SYNTAX
     ;; stays reachable through DECODE.
@@ -150,9 +172,10 @@ other list stays a list (serdes-protocol#33)."
 
 (defmethod backend-decode ((backend sexp-backend) source
                            &rest options
-                           &key safe symbols unknown-symbol max-depth max-digits)
+                           &key safe symbols unknown-symbol max-depth max-digits
+                             max-length)
   "Keys given here override the backend's."
-  (declare (ignore safe symbols unknown-symbol max-depth max-digits))
+  (declare (ignore safe symbols unknown-symbol max-depth max-digits max-length))
   (apply #'%decode-sexpr backend source t options))
 
 (defclass sexp-character-input-stream (serdes-character-input-stream) ())
@@ -169,10 +192,11 @@ other list stays a list (serdes-protocol#33)."
   (%decode-sexpr (stream-backend stream) (underlying-stream stream) nil))
 
 (defun use-sexp-backend (&rest options
-                         &key safe symbols unknown-symbol max-depth max-digits)
+                         &key safe symbols unknown-symbol max-depth max-digits
+                           max-length)
   "Register the S-expression backend made from OPTIONS and select it as
 *SERDES-FORMAT* / *SERDES-BACKEND*. Returns the backend."
-  (declare (ignore safe symbols unknown-symbol max-depth max-digits))
+  (declare (ignore safe symbols unknown-symbol max-depth max-digits max-length))
   (let ((backend (apply #'make-sexp-backend options)))
     (register-format :sexp backend)
     (setf *serdes-format* :sexp

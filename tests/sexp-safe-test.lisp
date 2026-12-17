@@ -310,3 +310,96 @@
                (loop for v = (sexp-protocol:safe-read-sexp s :eof-error-p nil :eof-value s)
                      until (eq v s)
                      collect v)))))
+
+;;; #40: a stream source has a cap on the characters one read takes.
+(defclass endless-stream (trivial-gray-streams:fundamental-character-input-stream)
+  ((head :initarg :head :accessor endless-head)
+   (fill :initarg :fill :reader endless-fill))
+  (:documentation "HEAD's characters, then FILL forever: a peer that never ends a datum."))
+
+(defmethod trivial-gray-streams:stream-read-char ((s endless-stream))
+  (if (plusp (length (endless-head s)))
+      (prog1 (char (endless-head s) 0)
+        (setf (endless-head s) (subseq (endless-head s) 1)))
+      (endless-fill s)))
+
+(defmethod trivial-gray-streams:stream-unread-char ((s endless-stream) char)
+  (setf (endless-head s) (format nil "~c~a" char (endless-head s)))
+  nil)
+
+(defun endless (head fill)
+  (make-instance 'endless-stream :head head :fill fill))
+
+(defun limit-of (thunk)
+  "(LIMIT VALUE REASON) of the SEXP-LIMIT-ERROR THUNK signals within 2 s,
+:NONE, or :TIMEOUT."
+  (%within 2 (lambda ()
+               (handler-case (progn (funcall thunk) :none)
+                 (sexp-protocol:sexp-limit-error (c)
+                   (list (sexp-protocol:sexp-limit-error-limit c)
+                         (sexp-protocol:sexp-limit-error-value c)
+                         (sexp-protocol:sexp-unsafe-syntax-reason c)))))))
+
+(deftest safe-read-max-length
+  (ok (subtypep 'sexp-protocol:sexp-limit-error 'sexp-protocol:sexp-unsafe-syntax))
+  (ok (eql (* 16 1024 1024) sexp-protocol:*sexp-max-length*))
+  (let ((cap '(:max-length 1000 :input-length)))
+    ;; Endless string, token and list from a peer.
+    (dolist (case (list (cons "\"" #\a) (cons "" #\a) (cons "(" #\1)
+                        (cons "(" #\Space) (cons ";" #\a)))
+      (ok (equal cap (limit-of (lambda ()
+                                 (sexp-protocol:safe-read-sexp
+                                  (endless (car case) (cdr case))
+                                  :max-length 1000))))
+          (car case)))
+    (flet ((capped (thunk)
+             ;; %WITHIN runs THUNK in a new thread: bind the special there.
+             (lambda ()
+               (let ((sexp-protocol:*sexp-max-length* 1000))
+                 (funcall thunk)))))
+      (ok (equal cap (limit-of (capped (lambda ()
+                                         (sexp-protocol:safe-read-sexp (endless "(" #\a)))))))
+      (ok (equal cap (limit-of (capped (lambda ()
+                                         (backend-decode (sexp-protocol:make-sexp-backend)
+                                                         (endless "\"" #\a))))))))
+    (ok (equal cap (limit-of (lambda ()
+                               (backend-decode (sexp-protocol:make-sexp-backend
+                                                :max-length 1000)
+                                               (endless "(" #\a))))))
+    (ok (equal cap (limit-of (lambda ()
+                               (backend-decode (sexp-protocol:make-sexp-backend)
+                                               (endless "(" #\a)
+                                               :max-length 1000)))))
+    (ok (equal cap (limit-of (lambda ()
+                               (let ((in (make-input-stream (endless "(" #\a)
+                                                            :format :sexp)))
+                                 (let ((sexp-protocol:*sexp-max-length* 1000))
+                                   (stream-decode-value in))))))))
+  ;; Within the cap; the cap counts one read, not the whole stream.
+  (with-input-from-string (s "(1 2 3) (4 5 6) abc")
+    (ok (equal '(1 2 3) (sexp-protocol:safe-read-sexp s :max-length 8)))
+    (ok (equal '(4 5 6) (sexp-protocol:safe-read-sexp s :max-length 8)))
+    (ok (equal "ABC" (sexp-protocol:safe-read-sexp s :max-length 8)))
+    (ok (null (read-char s nil nil))))
+  ;; The character after a token is left on the caller's stream.
+  (with-input-from-string (s "abc)")
+    (ok (equal "ABC" (sexp-protocol:safe-read-sexp s :max-length 4)))
+    (ok (eql #\) (read-char s nil nil))))
+  (ok (equal '(:max-length 3 :input-length)
+             (limit-of (lambda ()
+                         (with-input-from-string (s "abcd")
+                           (sexp-protocol:safe-read-sexp s :max-length 3))))))
+  ;; NIL: no cap.
+  (ok (= 20000 (length (sexp-protocol:safe-read-sexp
+                        (make-string-input-stream
+                         (format nil "\"~a\"" (make-string 20000 :initial-element #\a)))
+                        :max-length nil))))
+  ;; Not restartable: no USE-VALUE.
+  (ok (eq t (%within 2 (lambda ()
+                         (block refused
+                           (handler-bind ((sexp-protocol:sexp-limit-error
+                                            (lambda (c)
+                                              (return-from refused
+                                                (null (find-restart 'use-value c))))))
+                             (sexp-protocol:safe-read-sexp (endless "(" #\a)
+                                                           :max-length 10))))))))
