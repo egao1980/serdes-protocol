@@ -73,6 +73,33 @@
     (map-jsonl (lambda (line) (push line lines)) (format nil "[1, 2]~%3"))
     (ok (equal '("3" "[1, 2]") lines))))
 
+(deftest jsonl-skips-blank-lines
+  ;; #35 (12): blank lines are skipped, as in jsonlines and jq.
+  (let ((*serdes-format* :json)
+        (*serdes-backend* (make-instance 'octet-backend))
+        (lines '()))
+    (map-jsonl (lambda (line) (push line lines))
+               (format nil "1~%~%  ~%2~%~C~%" #\Tab))
+    (ok (equal '("2" "1") lines))))
+
+(deftest jsonl-max-line-length
+  ;; #35 (12): :MAX-LINE-LENGTH bounds a line before it is buffered whole.
+  (let ((*serdes-format* :json)
+        (*serdes-backend* (make-instance 'octet-backend))
+        (text (format nil "12345~%~a~%" (make-string 100 :initial-element #\7))))
+    (let ((lines '()))
+      (map-jsonl (lambda (line) (push line lines)) text :max-line-length 100)
+      (ok (= 2 (length lines))))
+    (let ((lines '()))
+      (ok (signals (map-jsonl (lambda (line) (push line lines)) text :max-line-length 99)
+                   'serdes-decode-error))
+      (ok (equal '("12345") lines)))
+    (let ((lines '()))
+      (ok (signals (do-jsonl (line text :max-line-length 99)
+                     (push line lines))
+                   'serdes-decode-error))
+      (ok (equal '("12345") lines)))))
+
 (deftest close-character-streams
   (loop for raw in (list (make-string-input-stream "123") (make-string-output-stream))
         for wrap in (list #'make-input-stream #'make-output-stream)

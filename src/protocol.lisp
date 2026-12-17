@@ -123,11 +123,18 @@
     (declare (ignore backend))
     nil))
 
-(defun %normalize-format (format)
-  (etypecase format
-    (keyword format)
-    (symbol (intern (symbol-name format) :keyword))
-    (string (intern (string-upcase format) :keyword))))
+(defun %normalize-format (format &key intern)
+  "The format keyword FORMAT names. A name with no keyword yet is interned
+only with INTERN (REGISTER-FORMAT); a lookup gets it back as given, so
+outside names never grow the KEYWORD package (serdes-protocol#35)."
+  (flet ((keyword-for (name)
+           (if intern
+               (intern name :keyword)
+               (or (find-symbol name :keyword) format))))
+    (etypecase format
+      (keyword format)
+      (symbol (keyword-for (symbol-name format)))
+      (string (keyword-for (string-upcase format))))))
 
 (defun %media-type-essentials (media-type)
   "Lowercase type/subtype, parameters stripped."
@@ -155,7 +162,7 @@
   "Register BACKEND for FORMAT and return BACKEND.
    MEDIA-TYPE is the primary Content-Type (type/subtype). BINARY marks an octet wire."
   (check-type backend serdes-backend)
-  (let ((normalized (%normalize-format format)))
+  (let ((normalized (%normalize-format format :intern t)))
     (setf (gethash normalized *serdes-formats*) backend)
     (cond
       (media-type

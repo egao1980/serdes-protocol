@@ -188,6 +188,49 @@ wrapped for depth. Every other sub-char is refused.")
 ;;; Backstops: unreachable with *SAFE-READTABLE*; a wrong readtable refuses
 ;;; instead of evaluating.
 
+;;; Float exponents (serdes-protocol#32): Eclector computes 10^exponent as a
+;;; bignum, so `1e1000000000` would keep the reader busy. Tokens are checked
+;;; before Eclector interprets them.
+
+(defparameter *max-float-exponent* 1000
+  "Largest |exponent| SAFE-READ-SEXP reads in a float token. The widest
+float's range ends near 1e308; the rest is headroom for long mantissas.")
+
+(defun %exponent-too-large-p (token)
+  "True when TOKEN has float syntax (CLHS 2.3.1) and an exponent past
+*MAX-FLOAT-EXPONENT*. Reads at most the exponent's significant digits."
+  (let ((end (length token))
+        (i 0)
+        (digits 0))
+    (flet ((sign-at (k) (and (< k end) (find (char token k) "+-"))))
+      (when (sign-at i) (incf i))
+      (loop while (and (< i end)
+                       (or (digit-char-p (char token i)) (char= #\. (char token i))))
+            do (when (digit-char-p (char token i)) (incf digits))
+               (incf i))
+      (when (and (plusp digits)
+                 (< i end)
+                 (find (char token i) "eEsSfFdDlL"))
+        (incf i)
+        (when (sign-at i) (incf i))
+        (let* ((start (or (position #\0 token :start i :test-not #'char=) end))
+               (significant (- end start)))
+          (and (< i end)
+               (every #'digit-char-p (subseq token i))
+               (or (> significant 6)
+                   (and (plusp significant)
+                        (> (parse-integer token :start start)
+                           *max-float-exponent*)))))))))
+
+(defmethod eclector.reader:interpret-token :around
+  ((client safe-client) stream token escape-ranges)
+  (declare (ignore stream))
+  (if (and (null escape-ranges)
+           (not (%suppressed-p))
+           (%exponent-too-large-p token))
+      (%refuse :exponent)
+      (call-next-method)))
+
 (defmethod eclector.reader:evaluate-expression ((client safe-client) expression)
   (declare (ignore expression))
   (%refuse :read-eval :restartable nil))

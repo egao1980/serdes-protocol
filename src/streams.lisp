@@ -136,11 +136,34 @@
   (write-char #\Newline (underlying-stream stream))
   value)
 
-(defmethod stream-decode-value ((stream serdes-character-input-stream) &key)
-  (let ((line (read-line (underlying-stream stream) nil :eof)))
-    (if (eq line :eof)
-        :eof
-        (backend-decode (stream-backend stream) line))))
+(defun %read-bounded-line (stream max-length)
+  "The next line of STREAM without its newline, or :EOF. With MAX-LENGTH, a
+line longer than that signals SERDES-DECODE-ERROR before it is buffered whole."
+  (if (null max-length)
+      (read-line stream nil :eof)
+      (let ((line (make-string-output-stream))
+            (count 0))
+        (loop for char = (read-char stream nil nil)
+              do (cond ((null char)
+                        (return (if (zerop count) :eof (get-output-stream-string line))))
+                       ((char= char #\Newline)
+                        (return (get-output-stream-string line)))
+                       ((>= count max-length)
+                        (error 'serdes-decode-error
+                               :message (format nil "line longer than ~D characters"
+                                                max-length)))
+                       (t (write-char char line)
+                          (incf count)))))))
+
+(defmethod stream-decode-value ((stream serdes-character-input-stream)
+                                &key max-line-length)
+  "One value per line. Lines that are blank after trimming whitespace are
+skipped. MAX-LINE-LENGTH (characters, or NIL) bounds a line."
+  (check-type max-line-length (or null (integer 0)))
+  (loop for line = (%read-bounded-line (underlying-stream stream) max-line-length)
+        do (cond ((eq line :eof) (return :eof))
+                 ((string= "" (string-trim '(#\Space #\Tab #\Return #\Page) line)))
+                 (t (return (backend-decode (stream-backend stream) line))))))
 
 ;;; JSONL helpers
 
@@ -159,19 +182,22 @@
      (let ((s (open source :direction :input :external-format :utf-8)))
        (values s (lambda () (close s)))))))
 
-(defun map-jsonl (function source &key (format :json))
-  "Call FUNCTION with each decoded top-level value from a JSONL SOURCE."
+(defun map-jsonl (function source &key (format :json) max-line-length)
+  "Call FUNCTION with each decoded top-level value from a JSONL SOURCE.
+Blank lines are skipped. MAX-LINE-LENGTH (characters) bounds each line; a
+longer one signals SERDES-DECODE-ERROR."
   (multiple-value-bind (raw close) (%open-jsonl-source source)
     (unwind-protect
          (let ((in (make-input-stream raw :format format)))
-           (loop for v = (stream-decode-value in)
+           (loop for v = (stream-decode-value in :max-line-length max-line-length)
                  until (eq v :eof)
                  do (funcall function v)))
       (funcall close)))
   (values))
 
-(defmacro do-jsonl ((var source &key (format :json)) &body body)
-  `(map-jsonl (lambda (,var) ,@body) ,source :format ,format))
+(defmacro do-jsonl ((var source &key (format :json) max-line-length) &body body)
+  `(map-jsonl (lambda (,var) ,@body) ,source :format ,format
+                                             :max-line-length ,max-line-length))
 
 ;;; Event / pull parse
 
@@ -216,22 +242,31 @@ Backends that own resources add a method and CALL-NEXT-METHOD."))
                              :max-string-length max-string-length))
 
 ;; LET*: the parser initform reads the format binding (#16).
-(defmacro with-event-parser ((var source &key (format '*serdes-format*)) &body body)
-  "Bind VAR to an event parser over SOURCE for BODY, then CLOSE-EVENT-PARSER it."
+(defmacro with-event-parser ((var source &key (format '*serdes-format*)
+                                           max-depth max-string-length)
+                             &body body)
+  "Bind VAR to an event parser over SOURCE for BODY, then CLOSE-EVENT-PARSER it.
+MAX-DEPTH and MAX-STRING-LENGTH go to MAKE-EVENT-PARSER."
   (let ((fmt (gensym "FMT"))
         (declarations (loop while (and (consp (first body))
                                        (eq 'declare (first (first body))))
                             collect (pop body))))
     `(let* ((,fmt ,format)
-            (,var (make-event-parser ,source :format ,fmt)))
+            (,var (make-event-parser ,source :format ,fmt
+                                             :max-depth ,max-depth
+                                             :max-string-length ,max-string-length)))
        ,@declarations
        (unwind-protect (progn ,@body)
          (close-event-parser ,var)))))
 
-(defun map-events (function source &key (format *serdes-format*))
+(defun map-events (function source &key (format *serdes-format*)
+                                     max-depth max-string-length)
   "Call FUNCTION with (event value) for each pull-parse event until EOF.
-The parser is closed on return and on a non-local exit (#17)."
-  (with-event-parser (parser source :format format)
+MAX-DEPTH and MAX-STRING-LENGTH go to MAKE-EVENT-PARSER. The parser is closed
+on return and on a non-local exit (#17)."
+  (with-event-parser (parser source :format format
+                                    :max-depth max-depth
+                                    :max-string-length max-string-length)
     (loop
       (multiple-value-bind (event value) (parse-next-event parser)
         (unless event (return))

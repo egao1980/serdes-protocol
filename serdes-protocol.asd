@@ -1,5 +1,5 @@
 (defsystem "serdes-protocol"
-  :version "0.4.2"
+  :version "0.5.0"
   :description "CLOS serialization protocol for cl-stack — whole-value + Gray/JSONL/events"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,8 @@
   :in-order-to ((test-op (test-op "serdes-protocol/tests"))))
 
 (defsystem "serdes-protocol/tests"
-  :depends-on ("serdes-protocol" "sexp-protocol" (:version "rove" "0.11.1"))
+  :depends-on ("serdes-protocol" "sexp-protocol" (:version "rove" "0.11.1")
+               (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
