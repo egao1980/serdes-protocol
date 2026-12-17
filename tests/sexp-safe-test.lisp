@@ -209,3 +209,32 @@
                                   (decode "#S(serdes-protocol/tests::safe-probe)"
                                           :format :sexp))))))
     (sexp-protocol:use-sexp-backend)))
+
+(defun %within (seconds thunk)
+  "Call THUNK in a new thread: its value, or :TIMEOUT after SECONDS."
+  (let ((thread (concurrency-protocol:make-thread thunk :name "serdes-test-within")))
+    (handler-case (concurrency-protocol:join-thread thread :timeout seconds)
+      (concurrency-protocol:join-timeout ()
+        (concurrency-protocol:destroy-thread thread)
+        :timeout))))
+
+;;; #32: a float exponent is bounded before Eclector computes the power of ten.
+(deftest safe-read-float-exponent
+  (dolist (text '("1e1000000000" "1e-1000000000" "1d400000000" "-1.5E+99999999"))
+    (ok (eq :exponent
+            (%within 1 (lambda ()
+                         (unsafe-reason (lambda () (sexp-protocol:safe-read-sexp text))))))
+        text)
+    (ok (eq :exponent
+            (%within 1 (lambda ()
+                         (unsafe-reason
+                          (lambda ()
+                            (backend-decode (sexp-protocol:make-sexp-backend :safe t)
+                                            text))))))
+        text))
+  (ok (eql 1.5 (sexp-protocol:safe-read-sexp "1.5")))
+  (ok (eql 100.0 (sexp-protocol:safe-read-sexp "1e2")))
+  (ok (eql 1.0d-300 (sexp-protocol:safe-read-sexp "1d-300")))
+  (ok (eql 1.0 (sexp-protocol:safe-read-sexp "1e00000000000000000000")))
+  (ok (equal "1E1000000000X" (sexp-protocol:safe-read-sexp "1e1000000000x")))
+  (ok (equal '(0 2) (read-replacing "(1e1000000000 2)" 0))))

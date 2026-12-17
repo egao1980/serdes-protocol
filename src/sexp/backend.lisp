@@ -1,13 +1,14 @@
 (in-package #:sexp-protocol)
 
 (defclass sexp-backend (serdes-backend)
-  ((safe :initarg :safe :initform nil :reader %backend-safe)
+  ((safe :initarg :safe :initform t :reader %backend-safe)
    (symbols :initarg :symbols :initform nil :reader %backend-symbols)
    (unknown-symbol :initarg :unknown-symbol :initform :string
                    :reader %backend-unknown-symbol)
    (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth))
-  (:documentation "The :sexp backend. SAFE decodes through SAFE-READ-SEXP with
-SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
+  (:documentation "The :sexp backend. SAFE (the default) decodes through
+SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; SAFE NIL uses CL:READ
+(*READ-EVAL* NIL), for trusted text only."))
 
 ;;; Safe read (0.4.0, serdes-protocol#10): the condition. The reader is in
 ;;; safe-read.lisp; API: cl-stack docs/capabilities/serdes.md, "SEXP safe read".
@@ -19,9 +20,10 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
                      (sexp-unsafe-syntax-reason c)
                      (serdes-error-message c)))))
 
-(defun make-sexp-backend (&key safe symbols unknown-symbol max-depth)
-  "A :sexp backend. SAFE: decode with SAFE-READ-SEXP (allowlist SYMBOLS plus
-:OBJECT :NULL :TRUE :FALSE). NIL keys take the defaults."
+(defun make-sexp-backend (&key (safe t) symbols unknown-symbol max-depth)
+  "A :sexp backend. SAFE (default T): decode with SAFE-READ-SEXP (allowlist
+SYMBOLS plus :OBJECT :NULL :TRUE :FALSE); SAFE NIL: CL:READ, for trusted text
+only. NIL for the other keys takes the defaults."
   (make-instance 'sexp-backend
                  :safe safe
                  :symbols symbols
@@ -35,17 +37,22 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
 
 (defun %alist-p (value)
   (and (consp value)
+       (null (cdr (last value)))
        (every (lambda (entry)
                 (and (consp entry)
                      (or (stringp (car entry)) (symbolp (car entry)))))
               value)))
 
-(defun %plist-p (value)
-  (and (listp value)
-       (evenp (length value))
-       (loop for tail on value by #'cddr
-             for key = (first tail)
-             always (or (stringp key) (symbolp key)))))
+(defun %map-list (function list)
+  "MAPCAR that keeps a dotted tail: (a b . c) → (f(a) f(b) . f(c))."
+  (let* ((head (list nil))
+         (tail head))
+    (loop for rest = list then (cdr rest)
+          while (consp rest)
+          do (setf tail (setf (cdr tail) (list (funcall function (car rest)))))
+          finally (when rest
+                    (setf (cdr tail) (funcall function rest))))
+    (cdr head)))
 
 (defun %to-sexpr (value)
   (cond
@@ -58,15 +65,11 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
            (mapcar (lambda (entry)
                      (cons (%key-string (car entry)) (%to-sexpr (cdr entry))))
                    value)))
-    ((and (consp value) (%plist-p value))
-     (cons :object
-           (loop for (key child) on value by #'cddr
-                 collect (cons (%key-string key) (%to-sexpr child)))))
     ((stringp value) value)
     ((vectorp value)
      (map 'vector #'%to-sexpr value))
     ((consp value)
-     (mapcar #'%to-sexpr value))
+     (%map-list #'%to-sexpr value))
     (t value)))
 
 (defun %entries-to-hash (entries)
@@ -75,25 +78,17 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
       (setf (gethash (%key-string (car entry)) table)
             (%from-sexpr (cdr entry))))))
 
-(defun %plist-to-hash (plist)
-  (let ((table (make-hash-table :test #'equal)))
-    (loop for (key child) on plist by #'cddr
-          do (setf (gethash (%key-string key) table) (%from-sexpr child)))
-    table))
-
 (defun %from-sexpr (value)
+  "Only the explicit (:OBJECT . entries) form decodes to a hash table; any
+other list stays a list (serdes-protocol#33)."
   (cond
     ((and (consp value) (eq (car value) :object))
      (%entries-to-hash (cdr value)))
-    ((%alist-p value)
-     (%entries-to-hash value))
-    ((and (consp value) (%plist-p value))
-     (%plist-to-hash value))
     ((stringp value) value)
     ((vectorp value)
      (map 'vector #'%from-sexpr value))
     ((consp value)
-     (mapcar #'%from-sexpr value))
+     (%map-list #'%from-sexpr value))
     (t value)))
 
 (defun %read-sexpr (source eof-error-p)
@@ -169,11 +164,13 @@ SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; otherwise CL:READ (*READ-EVAL* NIL)."))
   (%decode-sexpr (stream-backend stream) (underlying-stream stream) nil))
 
 (defun use-sexp-backend (&rest options &key safe symbols unknown-symbol max-depth)
-  "Register and select the S-expression backend. Returns the backend."
+  "Register the S-expression backend made from OPTIONS and select it as
+*SERDES-FORMAT* / *SERDES-BACKEND*. Returns the backend."
   (declare (ignore safe symbols unknown-symbol max-depth))
   (let ((backend (apply #'make-sexp-backend options)))
     (register-format :sexp backend)
     (setf *serdes-format* :sexp
           *serdes-backend* backend)))
 
-(use-sexp-backend)
+;; Register only: loading selects no default format (serdes-protocol#34).
+(register-format :sexp (make-sexp-backend))

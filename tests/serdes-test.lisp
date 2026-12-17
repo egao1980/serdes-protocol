@@ -38,3 +38,17 @@
   (ok (eq :multipart (find-format-for-media-type "multipart/form-data")))
   (ok (format-binary-p :cbor))
   (ok (string= "application/cbor" (format-media-type :cbor))))
+
+(deftest unknown-format-name-not-interned
+  ;; #35 (13): a format name that names no format is not interned.
+  (let ((name (format nil "SERDES-PROBE-FMT-~36R" (random (expt 36 10)))))
+    (ok (signals (decode "1" :format (string-downcase name)) 'serdes-unknown-format))
+    (ok (signals (encode 1 :format name) 'serdes-unknown-format))
+    (ok (null (find-backend name nil)))
+    (ok (null (format-media-type name)))
+    (ok (null (format-binary-p name)))
+    (ok (null (find-symbol name :keyword)))
+    (ok (equal name (handler-case (find-backend (string-downcase name))
+                      (serdes-unknown-format (c)
+                        (string-upcase (serdes-unknown-format-format c)))))))
+  (ok (eq (find-backend :sexp) (find-backend "sexp"))))

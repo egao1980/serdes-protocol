@@ -13,9 +13,12 @@
 
 (defvar *probe* nil "The last probe parser made.")
 
+(defvar *probe-limits* nil
+  "(MAX-DEPTH MAX-STRING-LENGTH) of the last probe parser made.")
+
 (defmethod backend-make-event-parser ((backend probe-backend) source
                                       &key max-depth max-string-length)
-  (declare (ignore max-depth max-string-length))
+  (setf *probe-limits* (list max-depth max-string-length))
   (multiple-value-bind (stream owned)
       (etypecase source
         (pathname (values (open source :direction :input) t))
@@ -68,6 +71,18 @@
               (with-event-parser (p "a" :format :probe-events)
                 (declare (ignorable p))
                 (values 1 2))))))
+
+(deftest event-limits-reach-the-backend
+  ;; #35 (12): WITH-EVENT-PARSER and MAP-EVENTS pass the limits on.
+  (with-event-parser (p "a" :format :probe-events :max-depth 2 :max-string-length 7)
+    (declare (ignorable p))
+    (ok (equal '(2 7) *probe-limits*)))
+  (with-event-parser (p "a" :format :probe-events)
+    (declare (ignorable p))
+    (ok (equal '(nil nil) *probe-limits*)))
+  (map-events (lambda (event value) (declare (ignore event value)))
+              "a" :format :probe-events :max-depth 3 :max-string-length 9)
+  (ok (equal '(3 9) *probe-limits*)))
 
 ;;; #17
 
