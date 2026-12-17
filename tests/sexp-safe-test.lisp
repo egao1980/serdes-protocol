@@ -238,3 +238,75 @@
   (ok (eql 1.0 (sexp-protocol:safe-read-sexp "1e00000000000000000000")))
   (ok (equal "1E1000000000X" (sexp-protocol:safe-read-sexp "1e1000000000x")))
   (ok (equal '(0 2) (read-replacing "(1e1000000000 2)" 0))))
+
+;;; #38 and the reader audit: no allocation or time out of proportion to the input.
+(defun bounded-reason (text &rest options)
+  "The refusal reason of SAFE-READ-SEXP on TEXT within 1 s: :NONE, or :TIMEOUT."
+  (%within 1 (lambda ()
+               (unsafe-reason (lambda () (apply #'sexp-protocol:safe-read-sexp text options))))))
+
+(deftest safe-read-vector-length
+  (dolist (text '("#3000000(0)" "#3000000*0" "#1000000000(0)" "#1000000000*1"
+                  "(:id \"a\" :args (#3000000(0)))" "#2(1 2 3)" "#3(1 2)" "#2*101"))
+    (ok (eq :vector-length (bounded-reason text)) text))
+  (ok (equalp #(1 2) (sexp-protocol:safe-read-sexp "#(1 2)")))
+  (ok (equalp #(1 2) (sexp-protocol:safe-read-sexp "#2(1 2)")))
+  (ok (equalp #*101 (sexp-protocol:safe-read-sexp "#*101")))
+  (ok (equalp #*101 (sexp-protocol:safe-read-sexp "#3*101")))
+  (ok (equalp #() (sexp-protocol:safe-read-sexp "#0()")))
+  (ok (equal '(0 2) (read-replacing "(#3000000(0) 2)" 0)))
+  (ok (equal '(0 2) (read-replacing "(#3000000*1 2)" 0))))
+
+(deftest safe-read-digits
+  (let* ((long (make-string 200000 :initial-element #\7))
+         (bits (make-string 200000 :initial-element #\1)))
+    (dolist (text (list long (format nil "-~a" long) (format nil "1.~a" long)
+                        (format nil "~a/3" long) (format nil "1/~a" long)
+                        (format nil "~aabc" long) (format nil "#x~a" long)
+                        (format nil "#b~a" bits) (format nil "#36r~a" long)))
+      (ok (eq :digits (bounded-reason text)) (subseq text 0 12)))
+    (dolist (text (list (format nil "#~ar0" long) (format nil "#~a(1)" long)
+                        (format nil "#~a=1" long) (format nil "#~aA()" long)))
+      (ok (eq :numeric-argument (bounded-reason text)) (subseq text 0 12)))
+    (ok (equal '(0 2) (read-replacing (format nil "(~a 2)" long) 0)))
+    (ok (equal '(0 2) (read-replacing (format nil "(#x~a 2)" long) 0)))
+    (ok (equal (list "A" 0 1) (read-replacing (format nil "(a #x~a 1)" long) 0)))
+    (ok (equal '(0 3) (read-replacing (format nil "(#36r~a 3)" long) 0))))
+  (let ((digits (make-string 10000 :initial-element #\9)))
+    (ok (eql (parse-integer digits) (sexp-protocol:safe-read-sexp digits)))
+    (ok (eql (parse-integer digits :radix 16)
+             (sexp-protocol:safe-read-sexp (format nil "#x~a" digits)))))
+  (ok (eql 1234 (sexp-protocol:safe-read-sexp "1234" :max-digits 4)))
+  (ok (eq :digits (bounded-reason "12345" :max-digits 4)))
+  (ok (eq :digits (bounded-reason "1.2345" :max-digits 4)))
+  (ok (eq :digits (bounded-reason "#x12345" :max-digits 4)))
+  (ok (eql 31 (sexp-protocol:safe-read-sexp "#x1F" :max-digits 2)))
+  (ok (equal "12345" (sexp-protocol:safe-read-sexp "|12345|" :max-digits 4)))
+  (ok (eq :digits
+          (unsafe-reason (lambda ()
+                           (backend-decode (sexp-protocol:make-sexp-backend :safe t
+                                                                            :max-digits 3)
+                                           "1234"))))))
+
+;;; #37: EOF-ERROR-P NIL tells a clean end of input from a cut-off datum.
+(deftest safe-read-eof
+  (dolist (text (list "" "   " "; c" "#| c |#"
+                      (format nil " ; a~% #| b |# ~%")))
+    (ok (eq :done (sexp-protocol:safe-read-sexp text :eof-error-p nil :eof-value :done))
+        text)
+    (ok (eq :done (sexp-protocol:safe-read-sexp (octets-of text)
+                                                :eof-error-p nil :eof-value :done))
+        text)
+    (ok (signals (sexp-protocol:safe-read-sexp text) 'serdes-decode-error) text))
+  (ok (null (sexp-protocol:safe-read-sexp "" :eof-error-p nil)))
+  (dolist (text '("(1 2" "\"open" "#(1" "'" "#" "#12" "#|open"))
+    (ok (handler-case
+            (progn (sexp-protocol:safe-read-sexp text :eof-error-p nil :eof-value :done)
+              nil)
+          (serdes-decode-error (c) (typep (serdes-error-cause c) 'end-of-file)))
+        text))
+  (ok (equal '((1) (2))
+             (with-input-from-string (s "(1) (2) ; end")
+               (loop for v = (sexp-protocol:safe-read-sexp s :eof-error-p nil :eof-value s)
+                     until (eq v s)
+                     collect v)))))

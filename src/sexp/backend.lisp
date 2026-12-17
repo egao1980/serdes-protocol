@@ -5,10 +5,11 @@
    (symbols :initarg :symbols :initform nil :reader %backend-symbols)
    (unknown-symbol :initarg :unknown-symbol :initform :string
                    :reader %backend-unknown-symbol)
-   (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth))
+   (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth)
+   (max-digits :initarg :max-digits :initform 10000 :reader %backend-max-digits))
   (:documentation "The :sexp backend. SAFE (the default) decodes through
-SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; SAFE NIL uses CL:READ
-(*READ-EVAL* NIL), for trusted text only."))
+SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL, MAX-DEPTH and MAX-DIGITS; SAFE NIL
+uses CL:READ (*READ-EVAL* NIL), for trusted text only."))
 
 ;;; Safe read (0.4.0, serdes-protocol#10): the condition. The reader is in
 ;;; safe-read.lisp; API: cl-stack docs/capabilities/serdes.md, "SEXP safe read".
@@ -20,7 +21,7 @@ SAFE-READ-SEXP with SYMBOLS, UNKNOWN-SYMBOL and MAX-DEPTH; SAFE NIL uses CL:READ
                      (sexp-unsafe-syntax-reason c)
                      (serdes-error-message c)))))
 
-(defun make-sexp-backend (&key (safe t) symbols unknown-symbol max-depth)
+(defun make-sexp-backend (&key (safe t) symbols unknown-symbol max-depth max-digits)
   "A :sexp backend. SAFE (default T): decode with SAFE-READ-SEXP (allowlist
 SYMBOLS plus :OBJECT :NULL :TRUE :FALSE); SAFE NIL: CL:READ, for trusted text
 only. NIL for the other keys takes the defaults."
@@ -28,7 +29,8 @@ only. NIL for the other keys takes the defaults."
                  :safe safe
                  :symbols symbols
                  :unknown-symbol (or unknown-symbol :string)
-                 :max-depth (or max-depth 1000)))
+                 :max-depth (or max-depth 1000)
+                 :max-digits (or max-digits 10000)))
 
 (defun %key-string (key)
   (etypecase key
@@ -128,14 +130,16 @@ other list stays a list (serdes-protocol#33)."
 
 (defun %decode-sexpr (backend source eof-error-p
                       &key (safe (%backend-safe backend))
-                        (symbols (%backend-symbols backend)) unknown-symbol max-depth)
+                        (symbols (%backend-symbols backend)) unknown-symbol max-depth
+                        max-digits)
   (handler-case
       (%from-sexpr
        (if safe
            (%safe-read-sexp source eof-error-p
                             (append symbols '(:object :null :true :false))
                             (or unknown-symbol (%backend-unknown-symbol backend))
-                            (or max-depth (%backend-max-depth backend)))
+                            (or max-depth (%backend-max-depth backend))
+                            :max-digits (or max-digits (%backend-max-digits backend)))
            (%read-sexpr source eof-error-p)))
     ;; SERDES-ERRORs are not caught, so a USE-VALUE of SEXP-UNSAFE-SYNTAX
     ;; stays reachable through DECODE.
@@ -145,9 +149,10 @@ other list stays a list (serdes-protocol#33)."
              :cause e))))
 
 (defmethod backend-decode ((backend sexp-backend) source
-                           &rest options &key safe symbols unknown-symbol max-depth)
+                           &rest options
+                           &key safe symbols unknown-symbol max-depth max-digits)
   "Keys given here override the backend's."
-  (declare (ignore safe symbols unknown-symbol max-depth))
+  (declare (ignore safe symbols unknown-symbol max-depth max-digits))
   (apply #'%decode-sexpr backend source t options))
 
 (defclass sexp-character-input-stream (serdes-character-input-stream) ())
@@ -163,10 +168,11 @@ other list stays a list (serdes-protocol#33)."
   ;; between datums is normal. EOF inside a datum remains a decode error.
   (%decode-sexpr (stream-backend stream) (underlying-stream stream) nil))
 
-(defun use-sexp-backend (&rest options &key safe symbols unknown-symbol max-depth)
+(defun use-sexp-backend (&rest options
+                         &key safe symbols unknown-symbol max-depth max-digits)
   "Register the S-expression backend made from OPTIONS and select it as
 *SERDES-FORMAT* / *SERDES-BACKEND*. Returns the backend."
-  (declare (ignore safe symbols unknown-symbol max-depth))
+  (declare (ignore safe symbols unknown-symbol max-depth max-digits))
   (let ((backend (apply #'make-sexp-backend options)))
     (register-format :sexp backend)
     (setf *serdes-format* :sexp
