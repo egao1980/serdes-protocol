@@ -155,15 +155,13 @@
 
 (deftest safe-read-depth
   (ok (equal '(((1))) (sexp-protocol:safe-read-sexp "(((1)))" :max-depth 3)))
-  (ok (eq :depth (unsafe-reason (lambda ()
-                                  (sexp-protocol:safe-read-sexp
-                                   "((((1))))" :max-depth 3)))))
-  (ok (eq :depth (unsafe-reason (lambda ()
-                                  (sexp-protocol:safe-read-sexp
-                                   "#(#(#(#(1))))" :max-depth 3)))))
-  (ok (eq :depth (unsafe-reason (lambda ()
-                                  (sexp-protocol:safe-read-sexp
-                                   (make-string 100000 :initial-element #\()))))))
+  (dolist (text '("((((1))))" "#(#(#(#(1))))" "''''1"))
+    (ok (eq :depth (unsafe-reason (lambda ()
+                                    (sexp-protocol:safe-read-sexp text :max-depth 3))))))
+  (let ((deep (make-string 100000 :initial-element #\())
+        (backend (sexp-protocol:make-sexp-backend)))
+    (ok (eq :depth (unsafe-reason (lambda () (sexp-protocol:safe-read-sexp deep)))))
+    (ok (eq :depth (unsafe-reason (lambda () (backend-decode backend deep)))))))
 
 (deftest safe-read-errors
   (ok (subtypep 'sexp-protocol:sexp-unsafe-syntax 'serdes-decode-error))

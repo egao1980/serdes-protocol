@@ -25,7 +25,7 @@
 (defvar *safe-depth* 0
   "Open lists, vectors and quotes around the reader, during SAFE-READ-SEXP.")
 
-(defvar *safe-max-depth* 1000
+(defvar *safe-max-depth* +default-max-depth+
   "MAX-DEPTH of the running SAFE-READ-SEXP.")
 
 (defvar *safe-max-digits* 10000
@@ -406,7 +406,8 @@ character past LIMIT with SEXP-LIMIT-ERROR (:MAX-LENGTH)."))
                  :message (format nil "sexp safe read failed: ~A" e)
                  :cause e))))))
 
-(defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000)
+(defun safe-read-sexp (source &key symbols (unknown-symbol :string)
+                                (max-depth +default-max-depth+)
                                 (max-digits 10000) (max-length *sexp-max-length*)
                                 (eof-error-p t) eof-value preserve-whitespace)
   "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
