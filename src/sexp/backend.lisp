@@ -1,11 +1,15 @@
 (in-package #:sexp-protocol)
 
+(defconstant +default-max-depth+ #+abcl 64 #-abcl 1000
+  "Eclector recurses for each list, vector and quote. Leave room on ABCL's
+JVM stack to signal a refusal before the interpreter runs out of stack.")
+
 (defclass sexp-backend (serdes-backend)
   ((safe :initarg :safe :initform t :reader %backend-safe)
    (symbols :initarg :symbols :initform nil :reader %backend-symbols)
    (unknown-symbol :initarg :unknown-symbol :initform :string
                    :reader %backend-unknown-symbol)
-   (max-depth :initarg :max-depth :initform 1000 :reader %backend-max-depth)
+   (max-depth :initarg :max-depth :initform +default-max-depth+ :reader %backend-max-depth)
    (max-digits :initarg :max-digits :initform 10000 :reader %backend-max-digits)
    (max-length :initarg :max-length :initform :default :reader %backend-max-length
                :documentation "Characters one read may take from a stream; NIL: no
@@ -47,7 +51,7 @@ cap, and left out it is *SEXP-MAX-LENGTH* when the backend reads."
                  :safe safe
                  :symbols symbols
                  :unknown-symbol (or unknown-symbol :string)
-                 :max-depth (or max-depth 1000)
+                 :max-depth (or max-depth +default-max-depth+)
                  :max-digits (or max-digits 10000)
                  :max-length max-length))
 
