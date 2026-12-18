@@ -330,6 +330,28 @@
 (defun endless (head fill)
   (make-instance 'endless-stream :head head :fill fill))
 
+(deftest safe-read-preserve-whitespace
+  (testing "A complete list or string needs no character from the next message"
+    ;; The cap makes even a single read into the padding fail.
+    (dolist (text '("()" "(1)" "\"done\""))
+      (ok (equal (sexp-protocol:safe-read-sexp text)
+                 (sexp-protocol:safe-read-sexp (endless text #\Space)
+                                               :max-length (length text)
+                                               :preserve-whitespace t)))))
+  (with-input-from-string (in "(1) 2 #| end |#")
+    (ok (equal '(1) (sexp-protocol:safe-read-sexp in :preserve-whitespace t)))
+    (ok (eql #\Space (read-char in)))
+    (ok (= 2 (sexp-protocol:safe-read-sexp in :preserve-whitespace t)))
+    (ok (eql #\Space (read-char in)))
+    (ok (eq :done (sexp-protocol:safe-read-sexp in :preserve-whitespace t
+                                                   :eof-error-p nil :eof-value :done))))
+  (with-input-from-string (in "(1) 2")
+    (ok (equal '(1) (sexp-protocol:safe-read-sexp in)))
+    (ok (eql #\2 (read-char in))))
+  (ok (signals (sexp-protocol:safe-read-sexp "(1" :preserve-whitespace t
+                                                  :eof-error-p nil)
+               'serdes-decode-error)))
+
 (defun limit-of (thunk)
   "(LIMIT VALUE REASON) of the SEXP-LIMIT-ERROR THUNK signals within 2 s,
 :NONE, or :TIMEOUT."

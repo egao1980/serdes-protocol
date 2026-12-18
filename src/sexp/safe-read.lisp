@@ -364,7 +364,7 @@ character past LIMIT with SEXP-LIMIT-ERROR (:MAX-LENGTH)."))
 
 (defun %safe-read-sexp (source eof-error-p symbols unknown-symbol max-depth
                         &key (eof-value :eof) (max-digits 10000)
-                          (max-length *sexp-max-length*))
+                          (max-length *sexp-max-length*) preserve-whitespace)
   (check-type symbols list)
   (check-type unknown-symbol (or (member :string :error) function))
   (check-type max-depth (integer 0))
@@ -382,7 +382,9 @@ character past LIMIT with SEXP-LIMIT-ERROR (:MAX-LENGTH)."))
         (*read-base* 10)
         (*read-default-float-format* 'single-float))
     (flet ((read-one (stream)
-             (eclector.reader:read stream eof-error-p eof-value)))
+             (if preserve-whitespace
+                 (eclector.reader:read-preserving-whitespace stream eof-error-p eof-value)
+                 (eclector.reader:read stream eof-error-p eof-value))))
       (handler-case
           (etypecase source
             (string
@@ -406,7 +408,7 @@ character past LIMIT with SEXP-LIMIT-ERROR (:MAX-LENGTH)."))
 
 (defun safe-read-sexp (source &key symbols (unknown-symbol :string) (max-depth 1000)
                                 (max-digits 10000) (max-length *sexp-max-length*)
-                                (eof-error-p t) eof-value)
+                                (eof-error-p t) eof-value preserve-whitespace)
   "Read one datum from SOURCE (a string, a UTF-8 octet vector or a character
 input stream) without interning or evaluating. Symbols read as the SYMBOLS
 entry of that name; any other token reads as UNKNOWN-SYMBOL says: :STRING
@@ -428,9 +430,13 @@ the character after a final token included: the next one signals
 SEXP-LIMIT-ERROR (reason :INPUT-LENGTH, limit :MAX-LENGTH, value MAX-LENGTH).
 A string or octet source is in memory already and is not counted.
 
+With PRESERVE-WHITESPACE true, leave the delimiter for the next read, as
+CL:READ-PRESERVING-WHITESPACE does. A complete list or string then needs
+no lookahead on a live stream. A token still needs a delimiter or EOF.
+
 EOF-ERROR-P NIL: input that holds only whitespace and comments returns
 EOF-VALUE, as CL:READ; input that ends inside a datum still signals
 SERDES-DECODE-ERROR (its cause an END-OF-FILE)."
   (%safe-read-sexp source eof-error-p symbols unknown-symbol max-depth
                    :eof-value eof-value :max-digits max-digits
-                   :max-length max-length))
+                   :max-length max-length :preserve-whitespace preserve-whitespace))
