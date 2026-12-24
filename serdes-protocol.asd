@@ -14,8 +14,8 @@
   :in-order-to ((test-op (test-op "serdes-protocol/tests"))))
 
 (defsystem "serdes-protocol/tests"
-  :depends-on ("serdes-protocol" "sexp-protocol" (:version "rove" "0.11.1")
-               (:version "concurrency-protocol" "0.1.0"))
+  :depends-on ("serdes-protocol" "sexp-protocol" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2") (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
