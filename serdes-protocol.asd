@@ -1,5 +1,5 @@
 (defsystem "serdes-protocol"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "CLOS serialization protocol for cl-stack — whole-value + Gray/JSONL/events"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -24,7 +24,8 @@
                (:file "sexp-safe-test")
                (:file "stream-test")
                (:file "serdes11-test")
-               (:file "event-test"))
+               (:file "event-test")
+               (:file "refs-partial-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

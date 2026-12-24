@@ -55,6 +55,16 @@
 ;;;; when no handler outside acts on E, which never happens under a test runner
 ;;;; or a server.
 ;;;;
+;;;; Syntax errors and :PARTIAL (0.6.0, #48). SERDES-SYNTAX-ERROR is a
+;;;; SERDES-ERROR, so DECODE passes it untranslated (no CAUSE wrapper). A
+;;;; parser that has a document to close offers the CLOSE-DOCUMENT restart,
+;;;; associated with the condition; strict DECODE leaves it to the caller's
+;;;; handlers. DECODE :PARTIAL T adds one HANDLER-BIND for
+;;;; SERDES-SYNTAX-ERROR that invokes CLOSE-DOCUMENT when it is offered for
+;;;; that condition and declines otherwise. It unwinds nothing itself and
+;;;; returns (values value incomplete). Limit and other non-syntax errors are
+;;;; never closed. No backend key is involved.
+;;;;
 ;;;; ENCODE-TO-OCTETS and DECODE-OCTETS go through ENCODE and DECODE. The
 ;;;; stream, JSONL and event-parser functions (src/streams.lisp) call the
 ;;;; backend directly and translate nothing.
@@ -266,12 +276,41 @@ Returns a string unless STREAM is supplied. Errors: file header."
                             (%translate-backend-error c 'serdes-encode-error format)))))
     (backend-encode (%backend-for format) value :stream stream)))
 
-(defun decode (source &key (format *serdes-format*))
-  "Decode SOURCE using the backend registered for FORMAT. Errors: file header."
-  (handler-bind ((error (lambda (c)
-                          (unless (typep c 'serdes-error)
-                            (%translate-backend-error c 'serdes-decode-error format)))))
-    (backend-decode (%backend-for format) source)))
+(defun close-document (&optional condition)
+  "Invoke the most recent active CLOSE-DOCUMENT restart (visible for
+CONDITION when given). Returns NIL when there is none, as CL:CONTINUE.
+A parser offers the restart when it signals a SERDES-SYNTAX-ERROR and has
+a document to close; invoking it makes the parser return what it has read,
+open strings and collections closed at the cut point. Backends tie it to
+the condition (RESTART-CASE around the ERROR form itself)."
+  (let ((restart (find-restart 'close-document condition)))
+    (when restart
+      (invoke-restart restart))))
+
+(defun decode (source &key (format *serdes-format*) partial)
+  "Decode SOURCE using the backend registered for FORMAT. Errors: file header.
+PARTIAL NIL (default): the backend's values, all of them.
+PARTIAL true: a HANDLER-BIND for SERDES-SYNTAX-ERROR invokes CLOSE-DOCUMENT
+when the backend offers it for that condition, and declines otherwise.
+Returns exactly (values value incomplete): INCOMPLETE is the closed
+SERDES-SYNTAX-ERROR, or NIL when the document was complete. Limit and other
+non-syntax errors are never closed."
+  (flet ((backend-values ()
+           (handler-bind ((error (lambda (c)
+                                   (unless (typep c 'serdes-error)
+                                     (%translate-backend-error c 'serdes-decode-error format)))))
+             (backend-decode (%backend-for format) source))))
+    (if partial
+        (let ((incomplete nil))
+          (values (handler-bind ((serdes-syntax-error
+                                   (lambda (c)
+                                     (let ((restart (find-restart 'close-document c)))
+                                       (when restart
+                                         (setf incomplete c)
+                                         (invoke-restart restart))))))
+                    (backend-values))
+                  incomplete))
+        (backend-values))))
 
 (defun %octet-vector-p (value)
   (and (vectorp value)
@@ -288,9 +327,10 @@ Returns a string unless STREAM is supplied. Errors: file header."
         encoded
         (encoding-protocol:encode-to-octets encoded :encoding :utf-8))))
 
-(defun decode-octets (octets &key (format *serdes-format*))
-  "Decode OCTETS using FORMAT. Backends accept octets or UTF-8 text."
-  (decode octets :format format))
+(defun decode-octets (octets &key (format *serdes-format*) partial)
+  "Decode OCTETS using FORMAT. Backends accept octets or UTF-8 text.
+PARTIAL as for DECODE."
+  (decode octets :format format :partial partial))
 
 (defun %index-all-defaults ()
   (dolist (entry *default-media-types*)
