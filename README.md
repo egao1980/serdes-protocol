@@ -4,7 +4,7 @@ CLOS **serialize / deserialize** protocol for [cl-stack](https://github.com/egao
 
 | System | Role | OCI |
 |--------|------|-----|
-| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.5.0** |
+| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.6.0** |
 | `sexp-protocol` | `:sexp` implementor with safe reading by default | **0.9.0** |
 
 JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) **0.2.0** (hard-depends this package).
@@ -57,6 +57,35 @@ Use `(safe-read-sexp stream :preserve-whitespace t)` when the sender waits for a
 - A format name that names no format is not interned as a keyword (#35).
 
 Object streams without formats → [`io-protocol`](https://github.com/egao1980/io-protocol).
+
+## Reference events and partial documents (0.6.0)
+
+Issues #47, #48. Brief: [docs/refs-partial.md](docs/refs-partial.md).
+
+```lisp
+(serdes:decode source :format :json :partial t)        ; → (values value incomplete)
+(serdes:decode-octets octets :format :yaml :partial t) ; same
+(serdes:with-event-parser (p source :format :json :partial t) …)
+(serdes:map-events fn source :format :yaml :partial t :aliases :reference)
+(serdes:event-parser-incomplete p)                     ; after EOF: the closed condition or NIL
+(serdes:close-document &optional condition)            ; restart function, as CL:CONTINUE
+```
+
+Conditions:
+
+```text
+serdes-decode-error
+└── serdes-parse-error      position line column  (readers serdes-parse-error-*; NIL when unknown)
+    └── serdes-syntax-error eof-p                (reader serdes-syntax-error-eof-p)
+```
+
+POSITION is a 0-based character offset, LINE 1-based, COLUMN 0-based. EOF-P is true when the input ended inside a document, false for a character the grammar rejects. A syntax error is a `serdes-error`, so `decode` passes it untranslated.
+
+**Reference events.** `:aliases :reference` on `make-event-parser`, `with-event-parser`, `map-events` asks for two more event kinds. `:anchor` (value: the anchor name) comes right before the first event of the node it names. `:reference` (value: the anchor name) stands where a whole node would. A reference names the most recent anchor of that name in the same document; anchors reset at each new root. `:replay` (default) gives the 0.5.0 events. Anything else is a `type-error`.
+
+**Partial documents.** A parser that signals a `serdes-syntax-error` and has a document to close offers the `close-document` restart, associated with the condition. Invoking it returns what was read, open strings and collections closed at the cut point. `decode :partial t` is a `handler-bind` that invokes it when offered and declines otherwise; it returns the primary value and INCOMPLETE (the closed condition or NIL). `:partial nil` returns the backend's values unchanged. Limit errors are never closed. An event parser made with `:partial t` emits the end events of the open collections at the cut, then EOF; `event-parser-incomplete` (default method NIL) then gives the condition.
+
+**What the protocol does and what the backends do.** serdes passes `:aliases :reference` and `:partial t` to `backend-make-event-parser` only when asked, so existing methods keep working with the defaults. A backend that supports them adds `aliases` / `partial` to its method's `&key`; one that does not fails with an unknown-keyword `program-error` when asked. The format backends (json-protocol, yaml-protocol) own the closing-off rules, emit the reference events, offer `close-document` and specialise `event-parser-incomplete`. serdes does not check, filter or rewrite the events.
 
 ## License
 

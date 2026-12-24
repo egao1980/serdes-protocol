@@ -206,10 +206,15 @@ longer one signals SERDES-DECODE-ERROR."
    (source :initarg :source :reader event-parser-source)))
 
 (defgeneric backend-make-event-parser (backend source &key max-depth max-string-length)
-  (:documentation "SOURCE = stream | pathname | octets | string."))
+  (:documentation "SOURCE = stream | pathname | octets | string.
+MAKE-EVENT-PARSER also passes :ALIASES :REFERENCE and :PARTIAL T, only when
+asked. A method that supports them adds ALIASES / PARTIAL to its &KEY."))
 
 (defgeneric parse-next-event (parser)
-  (:documentation "→ (values event value). EVENT nil at EOF."))
+  (:documentation "→ (values event value). EVENT nil at EOF.
+With :ALIASES :REFERENCE a backend may also return :ANCHOR (value: the
+anchor name, right before the node it names) and :REFERENCE (value: the
+anchor name, in place of a whole node)."))
 
 (defgeneric parse-next-element (parser &key)
   (:documentation "Optional: consume next complete sub-value as one Lisp object."))
@@ -218,6 +223,11 @@ longer one signals SERDES-DECODE-ERROR."
   (:documentation "Release what PARSER opened itself (e.g. the file for a
 pathname SOURCE). A caller-supplied stream stays open. Idempotent; returns NIL.
 Backends that own resources add a method and CALL-NEXT-METHOD."))
+
+(defgeneric event-parser-incomplete (parser)
+  (:documentation "After EOF of a :PARTIAL T parser: the SERDES-SYNTAX-ERROR
+that was closed, or NIL. NIL while reading and for a complete document.
+Backends that support :PARTIAL specialise it; the default returns NIL."))
 
 (defmethod backend-make-event-parser ((backend serdes-backend) source
                                       &key max-depth max-string-length)
@@ -235,18 +245,35 @@ Backends that own resources add a method and CALL-NEXT-METHOD."))
 (defmethod close-event-parser ((parser serdes-event-parser))
   nil)
 
+(defmethod event-parser-incomplete ((parser serdes-event-parser))
+  nil)
+
 (defun make-event-parser (source &key (format *serdes-format*)
-                                   max-depth max-string-length)
-  (backend-make-event-parser (%backend-for format) source
-                             :max-depth max-depth
-                             :max-string-length max-string-length))
+                                   max-depth max-string-length
+                                   (aliases :replay) partial)
+  "An event parser over SOURCE for FORMAT's backend.
+MAX-DEPTH and MAX-STRING-LENGTH always go to BACKEND-MAKE-EVENT-PARSER.
+ALIASES is :REPLAY (default, the 0.5.0 events) or :REFERENCE (the backend
+emits :ANCHOR and :REFERENCE events); anything else is a TYPE-ERROR.
+PARTIAL true: the backend closes the open collections at the first syntax
+error or the end of input, then EVENT-PARSER-INCOMPLETE gives the condition.
+The backend gets :ALIASES :REFERENCE and :PARTIAL T only when asked, so a
+backend that does not accept them fails with an unknown-keyword
+PROGRAM-ERROR then, and works unchanged with the defaults."
+  (check-type aliases (member :replay :reference))
+  (apply #'backend-make-event-parser (%backend-for format) source
+         :max-depth max-depth
+         :max-string-length max-string-length
+         (append (when (eq aliases :reference) '(:aliases :reference))
+                 (when partial '(:partial t)))))
 
 ;; LET*: the parser initform reads the format binding (#16).
 (defmacro with-event-parser ((var source &key (format '*serdes-format*)
-                                           max-depth max-string-length)
+                                           max-depth max-string-length
+                                           (aliases :replay) partial)
                              &body body)
   "Bind VAR to an event parser over SOURCE for BODY, then CLOSE-EVENT-PARSER it.
-MAX-DEPTH and MAX-STRING-LENGTH go to MAKE-EVENT-PARSER."
+MAX-DEPTH, MAX-STRING-LENGTH, ALIASES and PARTIAL go to MAKE-EVENT-PARSER."
   (let ((fmt (gensym "FMT"))
         (declarations (loop while (and (consp (first body))
                                        (eq 'declare (first (first body))))
@@ -254,19 +281,24 @@ MAX-DEPTH and MAX-STRING-LENGTH go to MAKE-EVENT-PARSER."
     `(let* ((,fmt ,format)
             (,var (make-event-parser ,source :format ,fmt
                                              :max-depth ,max-depth
-                                             :max-string-length ,max-string-length)))
+                                             :max-string-length ,max-string-length
+                                             :aliases ,aliases
+                                             :partial ,partial)))
        ,@declarations
        (unwind-protect (progn ,@body)
          (close-event-parser ,var)))))
 
 (defun map-events (function source &key (format *serdes-format*)
-                                     max-depth max-string-length)
+                                     max-depth max-string-length
+                                     (aliases :replay) partial)
   "Call FUNCTION with (event value) for each pull-parse event until EOF.
-MAX-DEPTH and MAX-STRING-LENGTH go to MAKE-EVENT-PARSER. The parser is closed
-on return and on a non-local exit (#17)."
+MAX-DEPTH, MAX-STRING-LENGTH, ALIASES and PARTIAL go to MAKE-EVENT-PARSER.
+The parser is closed on return and on a non-local exit (#17)."
   (with-event-parser (parser source :format format
                                     :max-depth max-depth
-                                    :max-string-length max-string-length)
+                                    :max-string-length max-string-length
+                                    :aliases aliases
+                                    :partial partial)
     (loop
       (multiple-value-bind (event value) (parse-next-event parser)
         (unless event (return))

@@ -39,6 +39,6 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("serdes-protocol.asd"
-   "sha256:372047a758c38260261207200bae7d168c62d6abb90bafa6a152ecd1d208d2db")
+   "sha256:5a2238284a5f965f5c5292d2c8cb0baf305297b0ef8cc1afb17140e222db6670")
   ("sexp-protocol.asd"
    "sha256:ec141013fc3b7cda0ab1e9e894b10d849abc9c7d60d7a945823e5dcb01736875")))

@@ -50,6 +50,14 @@
            #:close-event-parser
            #:make-event-parser
            #:with-event-parser
-           #:map-events))
+           #:map-events
+           #:serdes-parse-error
+           #:serdes-syntax-error
+           #:serdes-parse-error-position
+           #:serdes-parse-error-line
+           #:serdes-parse-error-column
+           #:serdes-syntax-error-eof-p
+           #:close-document
+           #:event-parser-incomplete))
 
 (in-package #:serdes-protocol)

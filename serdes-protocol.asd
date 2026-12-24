@@ -1,5 +1,5 @@
 (defsystem "serdes-protocol"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "CLOS serialization protocol for cl-stack — whole-value + Gray/JSONL/events"
   :author "Nikolai Matiushev"
   :license "MIT"
