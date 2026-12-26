@@ -4,7 +4,8 @@ CLOS **serialize / deserialize** protocol for [cl-stack](https://github.com/egao
 
 | System | Role | OCI |
 |--------|------|-----|
-| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.6.0** |
+| `serdes-protocol` (`stack-serdes`) | Format registry, Gray streams, JSONL, event GFs, media types | **0.7.0** |
+| `serdes-protocol/encoding` | encoding-protocol's transfer encodings as formats: `:base64` `:base64url` `:base32` `:base32hex` `:base16` (`:hex`) `:quoted-printable` `:rle` `:html` `:html-attribute` | in `serdes-protocol` |
 | `sexp-protocol` | `:sexp` implementor with safe reading by default | **0.9.0** |
 
 JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) **0.2.0** (hard-depends this package).
@@ -14,6 +15,7 @@ JSON implementor: [`json-protocol`](https://github.com/egao1980/json-protocol) *
 ```lisp
 (asdf:load-system "json-backend-jzon")   ; registers :json
 (asdf:load-system "sexp-protocol")       ; registers :sexp
+(asdf:load-system "serdes-protocol/encoding") ; registers :base64 and the others
 
 (stack-serdes:encode ht :format :json)
 (stack-serdes:map-jsonl #'print source :format :json)
@@ -55,6 +57,8 @@ Use `(safe-read-sexp stream :preserve-whitespace t)` when the sender waits for a
 - A float exponent past 1000 refuses with reason `:exponent` instead of hanging (#32).
 - `with-event-parser` / `map-events` take `:max-depth` / `:max-string-length`; `map-jsonl` / `do-jsonl` take `:max-line-length` and skip blank lines (#35).
 - A format name that names no format is not interned as a keyword (#35).
+
+**`serdes-protocol/encoding`** (0.7.0) is what `encoding-protocol/serdes` was: `(stack-serdes:encode #(1 2 3) :format :base64)` → `"AQID"`. `make-rfc4648-serdes-backend` and `use-rfc4648-serdes-backend` are in the package `serdes-protocol/encoding` now.
 
 Object streams without formats → [`io-protocol`](https://github.com/egao1980/io-protocol).
 
